@@ -48,7 +48,26 @@ local NOT_RUN = '\n\nThis call was NOT executed so you can take this into accoun
     .. 're-issue it if it is still appropriate.'
 
 local function pre_tool(info, respond)
+  if info.redirect then return respond({ deny = info.redirect }) end
   if info.kind == 'say' or info.kind == 'meta' then return respond({ allow = true }) end
+  if info.subagent then
+    -- research agents: held while paused like everything else, but they never get
+    -- the user's messages or change reports (those are for the implementer)
+    if info.kind == 'mutating' and not info.bash then
+      return respond({ deny = 'Research agents cannot change files. Report your findings instead; '
+          .. 'the implementer makes the changes.' })
+    end
+    local function try_sub()
+      if not S.playing then
+        table.insert(S.held, try_sub)
+        ui.render()
+        return
+      end
+      if info.bash then S.bash_snaps[info.id] = tracker.disk_state() end
+      respond({ allow = true })
+    end
+    return try_sub()
+  end
   local function try()
     if S.inbox then
       local m = S.inbox
@@ -133,6 +152,10 @@ local function on_turn_end()
     local m = S.inbox
     S.inbox = nil
     return M.agent().send_user(tracker.with_changes(m))
+  end
+  if (S.subagents or 0) > 0 then
+    ui.event('🔎', ('waiting for %d research agent%s'):format(S.subagents, S.subagents == 1 and '' or 's'), 'PairupTool')
+    return
   end
   -- the agent stopped with work left: nudge it, but not forever
   local progress = #S.trail

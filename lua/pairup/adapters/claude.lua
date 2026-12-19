@@ -15,14 +15,39 @@ M.handlers = {}       -- set by init: pre_tool, post_tool, on_turn_end
 M.deferred_tools = true -- MCP tools must be loaded with ToolSearch
 M.post_notes = true     -- notes can be attached to tool results (PostToolUse)
 
+-- The read-only research subagent the implementer may spawn.
+M.researcher = {
+  description = 'Read-only research helper: reads docs and source, searches the web, runs small '
+      .. 'experiments in a scratch directory, and reports findings. It cannot change the project.',
+  prompt = 'You are a research helper for an implementer who is coding live in the user\'s editor. '
+      .. 'Never modify the project: no edits, no file writes, no shell commands that change files in '
+      .. 'the repository. For experiments, make a scratch directory with `mktemp -d` and work only '
+      .. 'there. Read docs and source, search the web, run small experiments, then report concise '
+      .. 'findings: file:line references, and the exact commands and outputs that matter.',
+  tools = { 'Bash', 'Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch' },
+}
+
 local function classify(input)
   local name = input.tool_name or ''
+  local tin = input.tool_input or {}
   local p = name:match('^mcp__pairup__(.+)$')
   local kind = 'other'
   if p == 'say' then kind = 'say'
   elseif p == 'edit' or p == 'write' or name == 'Bash' then kind = 'mutating'
   elseif name == 'ToolSearch' then kind = 'meta' end
-  return { id = input.tool_use_id, name = name, kind = kind, bash = name == 'Bash' }
+  local info = { id = input.tool_use_id, name = name, kind = kind, bash = name == 'Bash',
+    subagent = input.agent_id ~= nil, agent_type = input.agent_type }
+  if not info.subagent then
+    -- the implementer works through the editor; only researchers read directly
+    if name == 'Read' then
+      info.redirect = 'In pairup mode, read files with ' .. prompt.tool('read')
+          .. ' so the user sees them (or have the researcher subagent dig through files for you).'
+    elseif (name == 'Agent' or name == 'Task') and tin.subagent_type ~= 'researcher' then
+      info.redirect = 'In pairup mode the only subagent available is the read-only researcher '
+          .. '(subagent_type "researcher"). Code changes are yours, through the pairup tools.'
+    end
+  end
+  return info
 end
 
 local function send(obj)
@@ -47,10 +72,17 @@ local function short(s, n)
   return #s > n and (s:sub(1, n) .. '…') or s
 end
 
-local function show_tool_use(block)
+local function show_tool_use(block, sub)
   tool_names[block.id] = block.name
   local name, inp = block.name, block.input or {}
   if name:match('^mcp__pairup__') or name == 'ToolSearch' then return end
+  if sub then
+    local what = inp.command or inp.file_path or inp.pattern or inp.query or inp.url or vim.json.encode(inp)
+    return ui.event('  🔎', name .. ' ' .. short(what, 140), 'PairupTool')
+  end
+  if name == 'Agent' or name == 'Task' then
+    return ui.event('🔎', 'researcher: ' .. short(inp.description or inp.prompt, 200), 'PairupActive')
+  end
   if name == 'Bash' then
     ui.event('$', short(inp.command, 300), 'PairupTool')
   else
@@ -121,8 +153,22 @@ local function on_message(o)
     elseif e.type == 'content_block_stop' then
       ui.stream_end()
     end
+  elseif t == 'system' and o.subtype == 'background_tasks_changed' then
+    S.subagents = #(o.tasks or {})
+    ui.render()
+  elseif t == 'system' and o.subtype == 'task_started' then
+    tool_names['task:' .. (o.task_id or '')] = o.description
+  elseif t == 'system' and o.subtype == 'task_notification' then
+    local desc = tool_names['task:' .. (o.task_id or '')] or o.description or ''
+    ui.event('🔎', ('researcher %s: %s'):format(o.status or 'done', short(desc, 160)), 'PairupActive')
   elseif t == 'assistant' then
-    if o.parent_tool_use_id then return end
+    if o.parent_tool_use_id then
+      -- a researcher at work: show its tool calls, not its prose
+      for _, b in ipairs((o.message or {}).content or {}) do
+        if b.type == 'tool_use' then show_tool_use(b, true) end
+      end
+      return
+    end
     local msg = o.message or {}
     if msg.model then S.model_actual = msg.model end
     for _, b in ipairs(msg.content or {}) do
@@ -175,7 +221,8 @@ function M.start()
     '--permission-prompt-tool', 'stdio',
     '--mcp-config', vim.json.encode({ mcpServers = { pairup = { type = 'sdk', name = 'pairup' } } }),
     '--allowedTools', 'mcp__pairup',
-    '--disallowedTools', 'Read,Edit,Write,NotebookEdit,Task',
+    '--disallowedTools', 'Edit,Write,NotebookEdit',
+    '--agents', vim.json.encode({ researcher = M.researcher }),
     '--append-system-prompt', prompt.system(),
     -- a resumed session otherwise replays its recorded system prompt and drops ours
     '--system-prompt-snapshot', 'off',

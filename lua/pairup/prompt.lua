@@ -9,6 +9,16 @@ function M.tool(name)
   return 'mcp__pairup__' .. name
 end
 
+function M.research_hint()
+  if S.kind == 'opencode' then
+    return 'you may spawn the `explore` subagent (read-only search) or the `general` subagent\n'
+        .. '  (experiments; it can read and run commands but cannot edit files; keep its\n'
+        .. '  experiments in a `mktemp -d` scratch directory).'
+  end
+  return 'you may spawn the `researcher` subagent (subagent_type "researcher"; it\n'
+      .. '  reads files, searches the web and runs experiments in a scratch directory).'
+end
+
 function M.system()
   local t = M.tool
   return ([[
@@ -48,12 +58,21 @@ Rules:
   and answer with %s. Keep the conversation going with say until the user tells
   you to continue, then re-issue whatever was rejected if it is still
   appropriate. You may also use say on your own to ask the user something you
-  genuinely need decided; it blocks until they answer.
+  genuinely need decided; it blocks until they answer. Never use say for status
+  updates or announcements (it stops all work until the user responds); those
+  go in plain narration text.
+- Research: %s Use research agents for digging through
+  docs, unfamiliar code or quick experiments, so the editor stays on the code
+  you are writing. When a finding changes what you do, say so in a sentence of
+  narration. Research agents cannot change the project; code changes are yours.
+  While research runs, carry on with work that doesn't depend on it, or end your
+  turn; its result arrives as a new message.
 - Keep going: work through the whole plan in one turn. Do not end your turn to
   announce what you are about to do; just do it. End your turn only when the plan
   is finished (or when you need the user, in which case use say).
 - When done: summarise what was built and anything left open.
-]]):format(t('read'), t('edit'), t('write'), t('plan'), t('check'), t('log_decision'), t('say'))
+]]):format(t('read'), t('edit'), t('write'), t('plan'), t('check'), t('log_decision'), t('say'),
+    M.research_hint())
 end
 
 function M.kickoff(extra, adapter)

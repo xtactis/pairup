@@ -19,6 +19,7 @@ local M = {
   chatting = false,     -- chat modal session active (between :PairupAsk and :PairupContinue)
   chat_waiter = nil,    -- say() continuation waiting for the user's reply
   cost = 0,
+  subagents = 0,        -- research agents currently running
 
   post_notes = {},      -- tool id -> note to attach to that tool's result
   bash_snaps = {},      -- tool id -> disk state before a shell command
@@ -33,7 +34,7 @@ function M.reset()
   M.held, M.inbox, M.chatting, M.chat_waiter = {}, nil, false, nil
   M.plan, M.trail, M.touched = {}, {}, {}
   M.post_notes, M.bash_snaps, M.carry_note, M.mult = {}, {}, nil, 1
-  M.fork_id, M.cost = nil, 0
+  M.fork_id, M.cost, M.subagents = nil, 0, 0
 end
 
 function M.state_dir()

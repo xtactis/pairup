@@ -113,8 +113,9 @@ M.defs = {
   },
   {
     name = 'say',
-    description = 'Talk to the user in the chat window. Blocks until they reply; returns their reply, '
-        .. 'or a note that they want you to continue.',
+    description = 'Talk to the user in the chat window: answer them after they interrupted you, or '
+        .. 'ask a question you need decided. Blocks ALL work until they reply; returns their reply, or '
+        .. 'a note that they want you to continue. Never use it for status updates; narrate those.',
     inputSchema = {
       type = 'object',
       properties = { message = str },

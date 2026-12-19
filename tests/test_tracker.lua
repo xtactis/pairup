@@ -103,5 +103,26 @@ writefile(dir .. '/__pycache__/a.cpython-314.pyc', 'bytes')
 note = P.handlers.post_tool({ id = 'b2', name = 'Bash', kind = 'mutating', bash = true })
 ok(note == nil, 'pyc artifacts ignored: ' .. tostring(note))
 
+-- research subagents: held while paused, never handed the user's messages/changes,
+-- can't use the pairup edit tools; the implementer's built-in Read is redirected
+S.inbox = nil
+P.pause()
+vim.api.nvim_buf_set_lines(abuf, 0, 1, false, { '# change while research runs' })
+local sd
+P.handlers.pre_tool({ id = 's1', name = 'Bash', kind = 'mutating', bash = true, subagent = true }, function(x) sd = x end)
+ok(sd == nil, 'subagent call held while paused')
+S.inbox = 'a question for the implementer'
+P.play()
+ok(sd and sd.allow, 'subagent call released on play: ' .. vim.inspect(sd))
+ok(S.inbox == 'a question for the implementer', 'inbox not consumed by the subagent')
+P.handlers.post_tool({ id = 's1', name = 'Bash', bash = true, subagent = true })
+d = gate({ id = 's2', name = 'mcp__pairup__edit', kind = 'mutating', subagent = true })
+ok(d and d.deny and d.deny:find('cannot change files'), 'subagent pairup edit refused')
+d = gate({ id = 'm1', name = 'mcp__pairup__read', kind = 'other' })
+ok(d and d.deny and d.deny:find('a question for the implementer', 1, true)
+  and d.deny:find('# change while research runs', 1, true), 'implementer gets the message and the change report')
+d = gate({ id = 'm2', name = 'Read', kind = 'other', redirect = 'use pairup read' })
+ok(d and d.deny == 'use pairup read', 'redirect for built-in Read')
+
 print(fails == 0 and 'tracker ok' or ('tracker FAILED: ' .. fails))
 os.exit(fails == 0 and 0 or 1)

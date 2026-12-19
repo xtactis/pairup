@@ -110,7 +110,8 @@ function M.status_line()
   local model = S.model_actual or S.model or 'default model'
   local cost = S.cost > 0 and ('  $%.2f'):format(S.cost) or ''
   local speed = S.mult > 1 and ('%dwpm ×%d'):format(S.wpm, S.mult) or ('%dwpm'):format(S.wpm)
-  return ('%s  %s  %s%s'):format(st, speed, model, cost)
+  local research = (S.subagents or 0) > 0 and ('  🔎%d'):format(S.subagents) or ''
+  return ('%s  %s  %s%s%s'):format(st, speed, model, cost, research)
 end
 
 local function in_plan(rel)

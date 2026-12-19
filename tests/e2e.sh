@@ -7,9 +7,9 @@ mkdir -p "$work" && cd "$work" && git init -q . 2>/dev/null || true
 export XDG_STATE_HOME="$work/.state"
 
 sid=$(claude -p --model haiku --output-format json </dev/null \
-  "We're designing a tiny Python CLI greet.py: it prints 'Hello, <name>!' for a positional name, \
+  "${DESIGN:-We're designing a tiny Python CLI greet.py: it prints 'Hello, <name>!' for a positional name, \
 and a --shout flag uppercases the output. Plus test_greet.py with unittest covering both cases. \
-Don't implement anything yet; just confirm the design in 3 short bullets." | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
+Don't implement anything yet; just confirm the design in 3 short bullets.}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
 echo "design session: $sid"
 
 env -u HERDR_ENV -u TMUX "$here/bin/pairup" handoff "$sid" --model haiku

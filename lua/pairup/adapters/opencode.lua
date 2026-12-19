@@ -20,6 +20,14 @@ local ready = false  -- fork + setup finished
 local queue = {}     -- messages to send once ready
 local tool_names = {}
 local mcp_location
+local children = {}  -- child session id -> { title, agent, running } (research subagents)
+M.research_agents = { explore = true, general = true }
+
+local function count_running()
+  local n = 0
+  for _, c in pairs(children) do if c.running then n = n + 1 end end
+  S.subagents = n
+end
 
 local function bin()
   if vim.g.pairup_opencode_bin then return vim.g.pairup_opencode_bin end
@@ -85,9 +93,20 @@ local function classify(ev)
   local p = action:match('^pairup_(.+)$')
   local kind = 'other'
   if p == 'say' then kind = 'say'
-  elseif p == 'edit' or p == 'write' or action == 'shell' then kind = 'mutating' end
+  elseif p == 'edit' or p == 'write' or action == 'shell' or action == 'edit' then kind = 'mutating' end
   local id = ev.source and ev.source.id or ev.id
-  return { id = id, name = action, kind = kind, bash = action == 'shell' }
+  local info = { id = id, name = action, kind = kind, bash = action == 'shell',
+    subagent = ev.sessionID ~= S.fork_id }
+  if not info.subagent then
+    if action == 'read' then
+      info.redirect = 'In pairup mode, read files with ' .. prompt.tool('read')
+          .. ' so the user sees them (or have the explore subagent search for you).'
+    elseif action == 'subagent' and not M.research_agents[(ev.resources or {})[1] or ''] then
+      info.redirect = 'In pairup mode only the explore and general subagents are available, for '
+          .. 'research and experiments. Code changes are yours, through the pairup tools.'
+    end
+  end
+  return info
 end
 
 local function reply_permission(ev, decision, message)
@@ -129,8 +148,44 @@ end
 
 local function on_event(o)
   local t, d = o.type, o.data or {}
+  if vim.env.PAIRUP_DEBUG and t ~= 'session.text.delta' and t ~= 'session.tool.input.delta'
+      and t ~= 'session.reasoning.delta' then
+    U.log('ev ' .. t .. ' ' .. vim.json.encode(d):sub(1, 300))
+  end
   if t == 'permission.asked' then
-    if d.sessionID == S.fork_id then on_permission(d) end
+    if d.sessionID == S.fork_id or children[d.sessionID] then on_permission(d) end
+    return
+  end
+  if t == 'session.created' and d.parentID and (d.parentID == S.fork_id or children[d.parentID]) then
+    children[d.sessionID] = { title = d.title or '?', agent = d.agent or '?' }
+    ui.event('🔎', ('%s: %s'):format(d.agent or 'subagent', d.title or ''), 'PairupActive')
+    return
+  end
+  local child = children[d.sessionID]
+  if child then
+    -- a research agent at work: show its tool calls and when it finishes, not its prose
+    if t == 'session.execution.started' then
+      child.running = true
+      count_running()
+      ui.render()
+    elseif t == 'session.execution.succeeded' or t == 'session.execution.failed' or t == 'session.execution.interrupted' then
+      child.running = false
+      count_running()
+      ui.event('🔎', ('%s %s: %s'):format(child.agent, t:match('[^.]+$'), child.title), 'PairupActive')
+      ui.render()
+    elseif t == 'session.tool.input.started' then
+      tool_names[d.id] = d.name
+    elseif t == 'session.tool.called' then
+      local inp = d.input or {}
+      local what = inp.command or inp.path or inp.pattern or inp.query or inp.url or vim.json.encode(inp)
+      ui.event('  🔎', (tool_names[d.id] or '?') .. ' ' .. short(what, 140), 'PairupTool')
+    elseif t == 'session.tool.success' or t == 'session.tool.failed' then
+      local name = tool_names[d.id] or '?'
+      local note = M.handlers.post_tool({ id = d.id, name = name, bash = name == 'shell', subagent = true })
+      if note then S.carry_note = (S.carry_note and (S.carry_note .. '\n\n') or '') .. note end
+    elseif t == 'session.step.ended' and type(d.cost) == 'number' then
+      S.cost = S.cost + d.cost
+    end
     return
   end
   if d.sessionID ~= S.fork_id then return end
@@ -148,7 +203,9 @@ local function on_event(o)
     tool_names[d.id] = d.name
   elseif t == 'session.tool.called' then
     local name = tool_names[d.id] or '?'
-    if name == 'shell' then
+    if name == 'subagent' then
+      -- announced when the child session appears
+    elseif name == 'shell' then
       ui.event('$', short((d.input or {}).command, 300), 'PairupTool')
     elseif not name:match('^pairup_') then
       ui.event('▸', name .. ' ' .. short(vim.json.encode(d.input or {}), 160), 'PairupTool')
@@ -236,7 +293,7 @@ function M.start()
     ui.notify('could not reach the opencode background service (' .. bin() .. ' service start)', vim.log.levels.ERROR)
     return false
   end
-  S.started, ready, queue = true, false, {}
+  S.started, ready, queue, children = true, false, {}, {}
   mcp_location = vim.fn.resolve(S.cwd)
   follow_events()
   local sock = require('pairup.mcp').serve()
@@ -252,8 +309,10 @@ function M.start()
     -- 2. gate every tool; built-in read/edit are replaced by the pairup tools
     request('PATCH', '/api/session/' .. S.fork_id, { permissions = {
       { action = '*', resource = '*', effect = 'ask' },
+      -- built-in edits are off for the fork and its research subagents (they inherit
+      -- these rules); the main agent's built-in read is redirected by the gate instead,
+      -- so research subagents can still read
       { action = 'edit', resource = '*', effect = 'deny' },
-      { action = 'read', resource = '*', effect = 'deny' },
     } }, function(c2)
       if c2 >= 300 then return fail('setting permissions failed (' .. c2 .. ')') end
       -- 3. the pairup tools
