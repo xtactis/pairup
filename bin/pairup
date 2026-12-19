@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""pairup: hand a Claude Code design session off to neovim for live implementation.
+
+  pairup handoff <session-id> [--model M]   record the handoff and open neovim
+                                             (new herdr tab / tmux window, else print the command)
+  pairup open [<session-id>]                 start neovim on a handoff (runs in the current terminal)
+  pairup list                                recent handoffs
+"""
+import glob
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pairup")
+HANDOFFS = os.path.join(STATE, "handoffs")
+
+
+def die(msg):
+    print(f"pairup: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def find_transcript(session):
+    hits = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session}.jsonl"))
+    return hits[0] if hits else None
+
+
+def session_cwd(transcript):
+    """The project dir is the cwd recorded on the transcript's first entries."""
+    with open(transcript, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                cwd = json.loads(line).get("cwd")
+            except ValueError:
+                continue
+            if cwd:
+                return cwd
+    return None
+
+
+def run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+
+
+def open_in_herdr(cwd, launch):
+    r = run(["herdr", "tab", "create", "--cwd", cwd, "--label", "pairup", "--focus"])
+    if r.returncode != 0:
+        return f"herdr tab create failed: {r.stderr.strip() or r.stdout.strip()}"
+    try:
+        pane = json.loads(r.stdout)["result"]["root_pane"]["pane_id"]
+    except (ValueError, KeyError, TypeError):
+        return f"unexpected herdr reply: {r.stdout.strip()[:200]}"
+    r = run(["herdr", "pane", "run", pane, launch])
+    if r.returncode != 0:
+        return f"herdr pane run failed: {r.stderr.strip()}"
+    return None
+
+
+def open_in_tmux(cwd, launch):
+    r = run(["tmux", "new-window", "-c", cwd, "-n", "pairup", launch])
+    return None if r.returncode == 0 else f"tmux new-window failed: {r.stderr.strip()}"
+
+
+def cmd_handoff(args):
+    if not args:
+        die("usage: pairup handoff <session-id> [--model M]")
+    session, model = args[0], None
+    if "--model" in args:
+        model = args[args.index("--model") + 1]
+    transcript = find_transcript(session)
+    if not transcript:
+        die(f"no transcript for session {session} under ~/.claude/projects")
+    cwd = session_cwd(transcript) or os.getcwd()
+    os.makedirs(HANDOFFS, exist_ok=True)
+    with open(os.path.join(HANDOFFS, f"{session}.json"), "w") as f:
+        json.dump({"session": session, "cwd": cwd, "model": model, "transcript": transcript,
+                   "created": time.time(), "agent": "claude"}, f, indent=2)
+
+    launch = f"pairup open {session}"
+    err = None
+    if os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr"):
+        err = open_in_herdr(cwd, launch)
+        if not err:
+            print(f"Opened neovim in a new herdr tab (cwd {cwd}). Press <leader>pp or :PairupPlay there to start.")
+            return
+    elif os.environ.get("TMUX") and shutil.which("tmux"):
+        err = open_in_tmux(cwd, launch)
+        if not err:
+            print(f"Opened neovim in a new tmux window (cwd {cwd}). Press <leader>pp or :PairupPlay there to start.")
+            return
+    if err:
+        print(f"({err})")
+    print("Run this in a new terminal window:\n")
+    print(f"  cd {shlex.quote(cwd)} && {launch}")
+
+
+def cmd_open(args):
+    session = args[0] if args else None
+    if not session:
+        files = sorted(glob.glob(os.path.join(HANDOFFS, "*.json")), key=os.path.getmtime)
+        if not files:
+            die("no handoffs yet")
+        session = os.path.basename(files[-1])[:-5]
+    info = {}
+    path = os.path.join(HANDOFFS, f"{session}.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            info = json.load(f)
+    cwd = info.get("cwd") or os.getcwd()
+    if os.path.isdir(cwd):
+        os.chdir(cwd)
+    nvim = os.environ.get("PAIRUP_NVIM", "nvim")
+    os.execvp(nvim, [nvim, "-c", f"Pairup {session}"])
+
+
+def cmd_list(_):
+    files = sorted(glob.glob(os.path.join(HANDOFFS, "*.json")), key=os.path.getmtime, reverse=True)
+    for p in files[:15]:
+        with open(p) as f:
+            info = json.load(f)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(info.get("created", 0)))
+        print(f"{when}  {info['session']}  {info.get('cwd')}")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    cmd, args = sys.argv[1], sys.argv[2:]
+    {"handoff": cmd_handoff, "open": cmd_open, "list": cmd_list}.get(cmd, lambda _: die(f"unknown command {cmd}"))(args)
+
+
+if __name__ == "__main__":
+    main()
