@@ -6,6 +6,9 @@ local M = {
   model = nil,          -- requested model (nil = whatever the session used)
   model_actual = nil,   -- model reported by the agent
   wpm = 100,            -- typing speed
+  mult = 1,             -- fast-forward multiplier
+  kind = 'claude',      -- which agent: 'claude' | 'opencode'
+  handoff = {},         -- the handoff record (design pane, etc.)
   auto_approve = false, -- tests only: approve every permission prompt
 
   started = false,      -- agent process launched
@@ -17,6 +20,9 @@ local M = {
   chat_waiter = nil,    -- say() continuation waiting for the user's reply
   cost = 0,
 
+  post_notes = {},      -- tool id -> note to attach to that tool's result
+  bash_snaps = {},      -- tool id -> disk state before a shell command
+  carry_note = nil,     -- note to deliver at the next tool boundary
   plan = {},            -- { {id=, title=, files={}, status=} }
   trail = {},           -- { {path=, kind='read'|'edit', lnum=} }
   touched = {},         -- path -> true (edited files)
@@ -26,11 +32,12 @@ function M.reset()
   M.started, M.busy, M.playing = false, false, false
   M.held, M.inbox, M.chatting, M.chat_waiter = {}, nil, false, nil
   M.plan, M.trail, M.touched = {}, {}, {}
+  M.post_notes, M.bash_snaps, M.carry_note, M.mult = {}, {}, nil, 1
   M.fork_id, M.cost = nil, 0
 end
 
 function M.state_dir()
-  local d = (vim.env.XDG_STATE_HOME or (vim.env.HOME .. '/.local/state')) .. '/pairup'
+  local d = vim.env.PAIRUP_STATE_DIR or ((vim.env.XDG_STATE_HOME or (vim.env.HOME .. '/.local/state')) .. '/pairup')
   vim.fn.mkdir(d, 'p')
   return d
 end

@@ -10,7 +10,20 @@ local M = {}
 local proc, partial = nil, ''
 local reqn = 0
 local tool_names = {} -- tool_use_id -> name
-M.handlers = {}       -- set by init: pre_tool(input, respond), on_turn_end()
+local streamed = {}   -- api message id -> true when its text was streamed live
+M.handlers = {}       -- set by init: pre_tool, post_tool, on_turn_end
+M.deferred_tools = true -- MCP tools must be loaded with ToolSearch
+M.post_notes = true     -- notes can be attached to tool results (PostToolUse)
+
+local function classify(input)
+  local name = input.tool_name or ''
+  local p = name:match('^mcp__pairup__(.+)$')
+  local kind = 'other'
+  if p == 'say' then kind = 'say'
+  elseif p == 'edit' or p == 'write' or name == 'Bash' then kind = 'mutating'
+  elseif name == 'ToolSearch' then kind = 'meta' end
+  return { id = input.tool_use_id, name = name, kind = kind, bash = name == 'Bash' }
+end
 
 local function send(obj)
   if not proc then return end
@@ -26,33 +39,6 @@ local function control(subtype, extra)
   reqn = reqn + 1
   local req = vim.tbl_extend('force', { subtype = subtype }, extra or {})
   send({ type = 'control_request', request_id = 'pairup-' .. reqn, request = req })
-end
-
--- MCP JSON-RPC over the control channel ------------------------------------
-local function mcp(msg, reply)
-  local id, method = msg.id, msg.method
-  local function result(r) reply({ jsonrpc = '2.0', id = id, result = r }) end
-  if method == 'initialize' then
-    result({
-      protocolVersion = (msg.params or {}).protocolVersion or '2025-06-18',
-      capabilities = { tools = vim.empty_dict() },
-      serverInfo = { name = 'pairup', version = '0.1' },
-    })
-  elseif method == 'tools/list' then
-    result({ tools = require('pairup.tools').defs })
-  elseif method == 'tools/call' then
-    local p = msg.params or {}
-    local answered = false
-    require('pairup.tools').call(p.name, p.arguments, function(text, is_error)
-      if answered then return end
-      answered = true
-      result({ content = { { type = 'text', text = text } }, isError = is_error or false })
-    end)
-  elseif id == nil then
-    reply({ jsonrpc = '2.0', id = 0, result = vim.empty_dict() }) -- notification: just ack the control request
-  else
-    result(vim.empty_dict())
-  end
 end
 
 -- Display -------------------------------------------------------------------
@@ -96,9 +82,24 @@ local function on_message(o)
   if t == 'control_request' then
     local r, rid = o.request or {}, o.request_id
     if r.subtype == 'mcp_message' then
-      mcp(r.message or {}, function(m) respond(rid, { mcp_response = m }) end)
+      require('pairup.mcp').handle(r.message or {}, function(m)
+        -- notifications get a placeholder so the control request is acknowledged
+        respond(rid, { mcp_response = m or { jsonrpc = '2.0', id = 0, result = vim.empty_dict() } })
+      end)
     elseif r.subtype == 'hook_callback' then
-      M.handlers.pre_tool(r.input or {}, function(out) respond(rid, out) end)
+      local input = r.input or {}
+      if r.callback_id == 'pairup_post' then
+        local note = M.handlers.post_tool(classify(input))
+        respond(rid, note and { hookSpecificOutput = { hookEventName = 'PostToolUse', additionalContext = note } }
+          or vim.empty_dict())
+      else
+        M.handlers.pre_tool(classify(input), function(d)
+          if d.allow then return respond(rid, vim.empty_dict()) end
+          respond(rid, { hookSpecificOutput = {
+            hookEventName = 'PreToolUse', permissionDecision = 'deny', permissionDecisionReason = d.deny,
+          } })
+        end)
+      end
     elseif r.subtype == 'can_use_tool' then
       require('pairup.approve').request(r, function(resp) respond(rid, resp) end)
     else
@@ -109,12 +110,23 @@ local function on_message(o)
     S.model_actual = o.model
     ui.event('●', ('agent started (session %s, %s)'):format(o.session_id, o.model or '?'), 'PairupTitle')
     ui.render()
+  elseif t == 'stream_event' then
+    if o.parent_tool_use_id then return end
+    local e = o.event or {}
+    if e.type == 'content_block_start' and (e.content_block or {}).type == 'text' then
+      streamed[o.api_message_id or ''] = true
+      ui.stream_start()
+    elseif e.type == 'content_block_delta' and (e.delta or {}).type == 'text_delta' then
+      ui.stream_delta(e.delta.text or '')
+    elseif e.type == 'content_block_stop' then
+      ui.stream_end()
+    end
   elseif t == 'assistant' then
-    if o.parent_tool_use_id and o.parent_tool_use_id ~= vim.NIL then return end
+    if o.parent_tool_use_id then return end
     local msg = o.message or {}
     if msg.model then S.model_actual = msg.model end
     for _, b in ipairs(msg.content or {}) do
-      if b.type == 'text' then ui.narrate(b.text)
+      if b.type == 'text' then ui.narrate(b.text, streamed[msg.id or ''])
       elseif b.type == 'tool_use' then show_tool_use(b) end
     end
   elseif t == 'user' then
@@ -158,12 +170,13 @@ function M.start()
   local args = {
     vim.g.pairup_claude_bin or 'claude', '-p',
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--include-partial-messages',
     '--resume', S.session, '--fork-session',
     '--permission-prompt-tool', 'stdio',
     '--mcp-config', vim.json.encode({ mcpServers = { pairup = { type = 'sdk', name = 'pairup' } } }),
     '--allowedTools', 'mcp__pairup',
     '--disallowedTools', 'Read,Edit,Write,NotebookEdit,Task',
-    '--append-system-prompt', prompt.system,
+    '--append-system-prompt', prompt.system(),
     -- a resumed session otherwise replays its recorded system prompt and drops ours
     '--system-prompt-snapshot', 'off',
   }
@@ -190,7 +203,10 @@ function M.start()
   proc = p
   S.started = true
   control('initialize', {
-    hooks = { PreToolUse = { { matcher = vim.NIL, hookCallbackIds = { 'pairup_gate' }, timeout = 86400 } } },
+    hooks = {
+      PreToolUse = { { matcher = vim.NIL, hookCallbackIds = { 'pairup_pre' }, timeout = 86400 } },
+      PostToolUse = { { matcher = vim.NIL, hookCallbackIds = { 'pairup_post' }, timeout = 600 } },
+    },
   })
   return true
 end
@@ -217,5 +233,9 @@ function M.stop()
 end
 
 function M.running() return proc ~= nil end
+
+function M.list_models(cb)
+  cb({ 'opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2' })
+end
 
 return M

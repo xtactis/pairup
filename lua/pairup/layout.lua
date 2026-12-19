@@ -64,13 +64,13 @@ function M.ensure_tab(root)
     M.ensure_panels(t)
     return t
   end
-  if next(tabs) == nil or vim.tbl_isempty(vim.tbl_filter(function(x)
-        return api.nvim_tabpage_is_valid(x.tab)
-      end, vim.tbl_values(tabs))) then
-    -- first repo: take over the current tab
-  else
-    vim.cmd('tabnew')
-  end
+  -- take over the current tab only if it's empty (fresh nvim); never rearrange the user's work
+  local wins = vim.tbl_filter(function(w) return api.nvim_win_get_config(w).relative == '' end,
+    api.nvim_tabpage_list_wins(0))
+  local b = api.nvim_win_get_buf(wins[1])
+  local empty = #wins == 1 and api.nvim_buf_get_name(b) == '' and not vim.bo[b].modified
+      and api.nvim_buf_line_count(b) == 1 and api.nvim_buf_get_lines(b, 0, 1, false)[1] == ''
+  if not empty then vim.cmd('tabnew') end
   vim.cmd('tcd ' .. vim.fn.fnameescape(root))
   t = { tab = api.nvim_get_current_tabpage(), main = api.nvim_get_current_win(), refs = {}, root = root }
   tabs[root] = t

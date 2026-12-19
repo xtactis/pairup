@@ -16,7 +16,7 @@ P.play()
 
 -- 1. wait for the first edit to start typing, then interrupt with a question
 local t0 = vim.uv.now()
-local saw = vim.wait(240000, function() return typer.current ~= nil end, 20)
+local saw = vim.wait(240000, function() return typer.current ~= nil or not S.started end, 20) and typer.current ~= nil
 say('typing started:', tostring(saw), (vim.uv.now() - t0) .. 'ms')
 if saw then
   P.ask()
@@ -28,12 +28,19 @@ if saw then
 end
 
 -- 3. after the first file lands, pause for 70 s (longer than default hook timeouts)
+local user_file
 if vim.wait(300000, function() return next(S.touched) ~= nil end, 50) then
   P.pause()
   local held = vim.wait(60000, function() return #S.held > 0 end, 50)
   say('tool call held while paused:', tostring(held))
-  vim.wait(70000, function() return false end, 200)
-  say('resuming after 70s, agent still running:', tostring(S.started))
+  -- the user edits the file the agent just wrote
+  user_file = next(S.touched)
+  local b = vim.fn.bufnr(user_file)
+  vim.api.nvim_buf_set_lines(b, 0, 0, false, { '# USER-NOTE: written by the human during the pause' })
+  vim.api.nvim_buf_call(b, function() vim.cmd('silent write') end)
+  local secs = tonumber(vim.env.PAIRUP_E2E_PAUSE or '70')
+  vim.wait(secs * 1000, function() return false end, 200)
+  say(('resuming after %ds, agent still running: %s'):format(secs, tostring(S.started)))
   P.play()
 end
 
@@ -46,6 +53,12 @@ local done = vim.wait(600000, function()
   return vim.uv.now() - idle_since > 3000
 end, 50)
 say('turn done:', tostring(done))
+if user_file then
+  local f = io.open(user_file); local txt = f:read('*a'); f:close()
+  say('user note survived in', user_file, ':', tostring(txt:find('USER-NOTE', 1, true) ~= nil))
+  local act = table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr('pairup://activity'), 0, -1, false), '\n')
+  say('agent was told about the user change:', tostring(act:find('told the agent about your changes', 1, true) ~= nil))
+end
 say('plan items:', #S.plan)
 for _, it in ipairs(S.plan) do say('  ', it.id, it.status, it.title) end
 say('touched:', vim.inspect(vim.tbl_keys(S.touched)))

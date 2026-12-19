@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """pairup: hand a Claude Code design session off to neovim for live implementation.
 
-  pairup handoff <session-id> [--model M]   record the handoff and open neovim
-                                             (new herdr tab / tmux window, else print the command)
+  pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR]
+                                             record the handoff and open neovim: a neovim already
+                                             open in that repo, else a new herdr tab / tmux window,
+                                             else print the command to run
   pairup open [<session-id>]                 start neovim on a handoff (runs in the current terminal)
   pairup list                                recent handoffs
 """
@@ -15,7 +17,8 @@ import subprocess
 import sys
 import time
 
-STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pairup")
+STATE = os.environ.get("PAIRUP_STATE_DIR") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pairup")
 HANDOFFS = os.path.join(STATE, "handoffs")
 
 
@@ -46,6 +49,68 @@ def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=20)
 
 
+def git_root(path):
+    r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else os.path.realpath(path)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, TypeError):
+        return False
+
+
+def running_nvims():
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/pairup-{os.environ.get('USER', 'user')}"
+    out = []
+    for p in glob.glob(os.path.join(base, "pairup", "nvim-*.json")):
+        try:
+            with open(p) as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if alive(info.get("pid")) and os.path.exists(info.get("server", "")):
+            out.append(info)
+        else:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    return out
+
+
+def focus_pane(info):
+    """Bring the terminal pane holding a neovim instance to the front."""
+    if info.get("herdr_pane") and shutil.which("herdr"):
+        r = run(["herdr", "pane", "get", info["herdr_pane"]])
+        try:
+            tab = json.loads(r.stdout)["result"]["pane"]["tab_id"]
+            run(["herdr", "tab", "focus", tab])
+            return True
+        except (ValueError, KeyError, TypeError):
+            return False
+    if info.get("tmux_pane") and shutil.which("tmux"):
+        run(["tmux", "select-window", "-t", info["tmux_pane"]])
+        run(["tmux", "select-pane", "-t", info["tmux_pane"]])
+        return True
+    return False
+
+
+def reuse_nvim(cwd, session):
+    root = git_root(cwd)
+    for info in running_nvims():
+        if info.get("busy") or git_root(info.get("cwd") or "/") != root:
+            continue
+        nvim = os.environ.get("PAIRUP_NVIM", "nvim")
+        r = run([nvim, "--server", info["server"], "--remote-expr",
+                 f"luaeval('require(\"pairup.instance\").remote_start(_A)', '{session}')"])
+        if r.returncode == 0:
+            return info
+    return None
+
+
 def open_in_herdr(cwd, launch):
     r = run(["herdr", "tab", "create", "--cwd", cwd, "--label", "pairup", "--focus"])
     if r.returncode != 0:
@@ -65,20 +130,45 @@ def open_in_tmux(cwd, launch):
     return None if r.returncode == 0 else f"tmux new-window failed: {r.stderr.strip()}"
 
 
+def opt(args, name, default=None):
+    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
+
+
 def cmd_handoff(args):
-    if not args:
-        die("usage: pairup handoff <session-id> [--model M]")
-    session, model = args[0], None
-    if "--model" in args:
-        model = args[args.index("--model") + 1]
-    transcript = find_transcript(session)
-    if not transcript:
-        die(f"no transcript for session {session} under ~/.claude/projects")
-    cwd = session_cwd(transcript) or os.getcwd()
+    session = args[0] if args and not args[0].startswith("-") else ""
+    model, agent, cwd = opt(args, "--model"), opt(args, "--agent"), opt(args, "--cwd")
+    # Called from inside an agent: work out which one. The skill passes
+    # ${CLAUDE_SESSION_ID}, which Claude Code substitutes and opencode doesn't.
+    if not agent:
+        if os.environ.get("OPENCODE") == "1" or session.startswith("ses_"):
+            agent = "opencode"
+        else:
+            agent = "claude"
+    if agent == "opencode" and not session.startswith("ses_"):
+        session = os.environ.get("OPENCODE_SESSION_ID", "")
+    if not session:
+        die("usage: pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR]")
+    transcript = None
+    if agent == "claude":
+        transcript = find_transcript(session)
+        if not transcript:
+            die(f"no transcript for session {session} under ~/.claude/projects")
+        cwd = cwd or session_cwd(transcript)
+    cwd = os.path.realpath(cwd or os.environ.get("PWD") or os.getcwd())
     os.makedirs(HANDOFFS, exist_ok=True)
     with open(os.path.join(HANDOFFS, f"{session}.json"), "w") as f:
         json.dump({"session": session, "cwd": cwd, "model": model, "transcript": transcript,
-                   "created": time.time(), "agent": "claude"}, f, indent=2)
+                   "created": time.time(), "agent": agent,
+                   # where the design session lives, for :PairupBack
+                   "herdr_pane": os.environ.get("HERDR_PANE_ID"), "tmux_pane": os.environ.get("TMUX_PANE")},
+                  f, indent=2)
+
+    reused = reuse_nvim(cwd, session)
+    if reused:
+        focus_pane(reused)
+        print(f"Opened in the neovim already running in this repo (pid {reused['pid']}), in a new tab. "
+              "Press <leader>pp there to start.")
+        return
 
     launch = f"pairup open {session}"
     err = None

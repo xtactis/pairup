@@ -5,6 +5,7 @@ local api = vim.api
 
 local M = {}
 local ns = api.nvim_create_namespace('pairup_ui')
+M.on_panel_created = function(_) end
 
 local function make_buf(name, ft)
   local existing = vim.fn.bufnr(name)
@@ -14,6 +15,7 @@ local function make_buf(name, ft)
   vim.bo[b].filetype = ft
   vim.bo[b].bufhidden = 'hide'
   vim.bo[b].modifiable = false
+  M.on_panel_created(b)
   return b
 end
 
@@ -27,8 +29,18 @@ local function with_modifiable(buf, fn)
   if not ok then U.log('ui error: ' .. tostring(err)) end
 end
 
+local stream = nil -- { row } while agent text is streaming into the panel
+
+local function scroll_log(buf)
+  local last = api.nvim_buf_line_count(buf)
+  for _, w in ipairs(vim.fn.win_findbuf(buf)) do
+    if w ~= api.nvim_get_current_win() then pcall(api.nvim_win_set_cursor, w, { last, 0 }) end
+  end
+end
+
 -- Append lines to the activity panel. `hl` colours the whole block.
 local function append(lines, hl)
+  stream = nil
   local buf = M.log_buf()
   with_modifiable(buf, function()
     local n = api.nvim_buf_line_count(buf)
@@ -44,20 +56,38 @@ local function append(lines, hl)
       end
     end
   end)
-  -- autoscroll windows that the user isn't currently in
-  local last = api.nvim_buf_line_count(buf)
-  for _, w in ipairs(vim.fn.win_findbuf(buf)) do
-    if w ~= api.nvim_get_current_win() then pcall(api.nvim_win_set_cursor, w, { last, 0 }) end
-  end
+  scroll_log(buf)
 end
 
+--- Streaming agent text: start a block, then feed it deltas.
+function M.stream_start()
+  append({ '', '' })
+  stream = { row = api.nvim_buf_line_count(M.log_buf()) - 1 }
+end
+
+function M.stream_delta(text)
+  if not stream then M.stream_start() end
+  local buf = M.log_buf()
+  with_modifiable(buf, function()
+    local last = api.nvim_buf_line_count(buf) - 1
+    local line = api.nvim_buf_get_lines(buf, last, last + 1, false)[1] or ''
+    api.nvim_buf_set_text(buf, last, #line, last, #line, U.split_lines(text))
+  end)
+  scroll_log(buf)
+end
+
+function M.stream_end() stream = nil end
+
 --- Agent prose (its explanation of what it's doing).
-function M.narrate(text)
+function M.narrate(text, already_streamed)
   text = vim.trim(text or '')
   if text == '' then return end
-  local lines = U.split_lines(text)
-  table.insert(lines, 1, '')
-  append(lines, 'PairupAgent')
+  require('pairup.back').capture(text)
+  if not already_streamed then
+    local lines = U.split_lines(text)
+    table.insert(lines, 1, '')
+    append(lines, 'PairupAgent')
+  end
   if S.chatting then require('pairup.chat').append('agent', text) end
 end
 
@@ -70,13 +100,17 @@ function M.event(icon, text, hl)
 end
 
 function M.status_line()
-  local st = not S.started and (S.playing and '▶ STARTING' or '⏸ READY — :PairupPlay')
+  local okp, P = pcall(require, 'pairup')
+  local key = okp and P.config and P.config.keys and P.config.keys.toggle
+  key = key and key:gsub('<leader>', vim.g.mapleader == ' ' and '␣' or (vim.g.mapleader or '\\')) or ':PairupPlay'
+  local st = not S.started and (S.playing and '▶ STARTING' or ('⏸ READY — press ' .. key))
       or S.chat_waiter and '💬 WAITING FOR YOU'
       or (not S.playing) and '⏸ PAUSED'
       or S.busy and '▶ WORKING' or '■ IDLE'
   local model = S.model_actual or S.model or 'default model'
   local cost = S.cost > 0 and ('  $%.2f'):format(S.cost) or ''
-  return ('%s  %dwpm  %s%s'):format(st, S.wpm, model, cost)
+  local speed = S.mult > 1 and ('%dwpm ×%d'):format(S.wpm, S.mult) or ('%dwpm'):format(S.wpm)
+  return ('%s  %s  %s%s'):format(st, speed, model, cost)
 end
 
 local function in_plan(rel)
@@ -120,7 +154,23 @@ function M.render()
     add('TOUCHED', 'PairupTitle')
     for _, p in ipairs(touched) do
       local rel = U.relpath(p)
-      if in_plan(rel) then add('  ' .. rel) else add('⚠ ' .. rel .. '  (off-plan)', 'PairupWarn') end
+      local via = S.touched[p] == 'bash' and '  (via shell!)' or ''
+      if via ~= '' then add('⚠ ' .. rel .. via, 'PairupWarn')
+      elseif in_plan(rel) then add('  ' .. rel)
+      else add('⚠ ' .. rel .. '  (off-plan)', 'PairupWarn') end
+    end
+  end
+  -- key legend
+  local ok, P = pcall(require, 'pairup')
+  if ok and P.config and P.config.keys then
+    local k = P.config.keys
+    local leg = {}
+    for _, e in ipairs({ { 'toggle', '▶/⏸' }, { 'ask', 'chat' }, { 'skip', 'skip' }, { 'faster', '»' }, { 'help', 'keys' } }) do
+      if k[e[1]] then leg[#leg + 1] = k[e[1]]:gsub('<leader>', vim.g.mapleader == ' ' and '␣' or (vim.g.mapleader or '\\')) .. ' ' .. e[2] end
+    end
+    if #leg > 0 then
+      add('')
+      add(table.concat(leg, '  '), 'PairupKey')
     end
   end
   with_modifiable(buf, function()

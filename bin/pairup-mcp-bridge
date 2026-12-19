@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""stdio <-> unix socket bridge: lets an agent harness (opencode) launch the pairup
+MCP server, which actually lives inside neovim. Usage: pairup-mcp-bridge <socket>"""
+import socket
+import sys
+import threading
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+
+
+def upstream():
+    for line in sys.stdin.buffer:
+        s.sendall(line)
+    try:
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+threading.Thread(target=upstream, daemon=True).start()
+for line in s.makefile("rb"):
+    sys.stdout.buffer.write(line)
+    sys.stdout.buffer.flush()

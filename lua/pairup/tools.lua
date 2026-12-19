@@ -178,6 +178,8 @@ local function type_into(path, win, buf, ops, reply, verb)
       layout.follow(win, buf, r, c)
     end,
     on_done = function(res)
+      -- whatever the agent did to the buffer is known to it; don't report it as the user's
+      require('pairup.tracker').baseline(buf)
       if res.ok then
         local ok, err = save(buf, path)
         if not ok then return reply('Typed, but saving failed: ' .. tostring(err), true) end
@@ -200,7 +202,7 @@ local function type_into(path, win, buf, ops, reply, verb)
         ui.event('⚠', 'you modified ' .. rel .. ' mid-edit; edit stopped (unsaved)', 'PairupWarn')
         reply(('The user modified %s while you were typing, so your edit stopped partway (%d of %d '
           .. 'characters) and was NOT saved. The buffer is now partially edited. Re-read the file '
-          .. 'with mcp__pairup__read before continuing.'):format(rel, res.typed, res.total), true)
+          .. 'with ' .. prompt.tool('read') .. ' before continuing.'):format(rel, res.typed, res.total), true)
       else
         reply(('Edit failed (%s%s). Re-read the file and try again.'):format(res.reason,
           res.message and (': ' .. res.message) or ''), true)
@@ -343,13 +345,7 @@ function M.impl.say(a, reply)
   S.chatting = true
   chat.append('agent', a.message or '')
   ui.event('💬', a.message or '', 'PairupAgent')
-  S.chat_waiter = function(text)
-    if text then
-      reply('The user replies:\n\n' .. text)
-    else
-      reply(prompt.continue)
-    end
-  end
+  S.chat_waiter = function(msg) reply(msg) end
   ui.render()
   chat.open()
 end

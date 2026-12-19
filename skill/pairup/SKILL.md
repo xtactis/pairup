@@ -24,7 +24,9 @@ here. Don't write any code in this session.
    pairup handoff ${CLAUDE_SESSION_ID}
    ```
 
-   If the user named a model for the implementation, add `--model <name>`.
+   Run it exactly like that, also in opencode, where the variable is empty and
+   pairup finds the session itself. If the user named a model for the
+   implementation, add `--model <name>` (opencode: `provider/model`).
 
 3. Relay what the command printed: either where neovim opened, or the
    command the user should run in a new terminal window. Then stop. This

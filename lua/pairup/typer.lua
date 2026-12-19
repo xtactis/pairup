@@ -64,7 +64,7 @@ function M.apply_ops(text, ops)
   return text
 end
 
-local function cps() return math.max(1, S.wpm) * 5 / 60 end
+local function cps() return math.max(1, S.wpm) * (S.mult or 1) * 5 / 60 end
 
 -- Next chunk of `s` starting at byte `i` (1-based) with `n` characters; after a
 -- newline, the following indentation comes for free (editors auto-indent).

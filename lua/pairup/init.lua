@@ -6,9 +6,19 @@ local chat = require('pairup.chat')
 local typer = require('pairup.typer')
 local prompt = require('pairup.prompt')
 local layout = require('pairup.layout')
-local agent = require('pairup.adapters.claude')
+local tracker = require('pairup.tracker')
 
 local M = {}
+
+local adapters = {
+  claude = function() return require('pairup.adapters.claude') end,
+  opencode = function() return require('pairup.adapters.opencode') end,
+}
+
+--- The adapter for the current session's agent (Claude Code or opencode).
+function M.agent()
+  return adapters[S.kind or 'claude']()
+end
 
 local function hl_defaults()
   local set = function(name, link) vim.api.nvim_set_hl(0, name, { link = link, default = true }) end
@@ -25,28 +35,82 @@ local function hl_defaults()
   set('PairupWarn', 'WarningMsg')
   set('PairupTitle', 'Title')
   set('PairupUser', 'String')
+  set('PairupKey', 'Special')
 end
 
--- Tool gate: every tool call passes through here (PreToolUse hook) -------------
-local function pre_tool(input, respond)
-  local name = input.tool_name or ''
-  if name == 'mcp__pairup__say' or name == 'ToolSearch' then return respond(vim.empty_dict()) end
+-- The gate ---------------------------------------------------------------------
+-- Every tool call the agent makes passes through pre_tool before it runs.
+--   info = { id, name, kind = 'say'|'meta'|'mutating'|'other', bash = bool }
+--   respond({ allow = true }) or respond({ deny = 'reason shown to the agent' })
+-- Adapters that can attach a note to a tool's result call post_tool afterwards.
+
+local NOT_RUN = '\n\nThis call was NOT executed so you can take this into account first; '
+    .. 're-issue it if it is still appropriate.'
+
+local function pre_tool(info, respond)
+  if info.kind == 'say' or info.kind == 'meta' then return respond({ allow = true }) end
   local function try()
     if S.inbox then
       local m = S.inbox
       S.inbox = nil
-      return respond({ hookSpecificOutput = {
-        hookEventName = 'PreToolUse', permissionDecision = 'deny', permissionDecisionReason = prompt.interrupted(m),
-      } })
+      return respond({ deny = tracker.with_changes(prompt.interrupted(m)) })
     end
     if not S.playing then
       table.insert(S.held, try)
       ui.render()
       return
     end
-    respond(vim.empty_dict())
+    local report = tracker.collect()
+    if S.carry_note then
+      report = (report and (report .. '\n\n') or '') .. S.carry_note
+      S.carry_note = nil
+    end
+    if report then
+      if info.kind == 'mutating' or not M.agent().post_notes then
+        return respond({ deny = report .. NOT_RUN })
+      end
+      S.post_notes[info.id] = report
+    end
+    if info.bash then S.bash_snaps[info.id] = tracker.disk_state() end
+    respond({ allow = true })
   end
   try()
+end
+
+--- Called after a tool ran; returns a note for the agent (or nil).
+local function post_tool(info)
+  local notes = {}
+  if S.post_notes[info.id] then
+    notes[#notes + 1] = S.post_notes[info.id]
+    S.post_notes[info.id] = nil
+  end
+  local snap = S.bash_snaps[info.id]
+  if snap then
+    S.bash_snaps[info.id] = nil
+    local changed = tracker.disk_diff(snap, tracker.disk_state())
+    if #changed > 0 then
+      local rels = {}
+      for _, p in ipairs(changed) do
+        rels[#rels + 1] = U.relpath(p)
+        S.touched[p] = 'bash'
+        table.insert(S.trail, { path = p, kind = 'bash', lnum = 1 })
+        -- pick up the new content in open buffers, and don't report it as the user's
+        local b = vim.fn.bufnr(p)
+        if b ~= -1 and vim.api.nvim_buf_is_loaded(b) and not vim.bo[b].modified then
+          vim.api.nvim_buf_call(b, function() vim.cmd('silent! edit') end)
+          tracker.baseline(b)
+        end
+      end
+      ui.event('⚠', 'shell command changed files outside the editor: ' .. table.concat(rels, ', '), 'PairupWarn')
+      ui.render()
+      notes[#notes + 1] = 'Note from the editor: that command changed files outside the editor ('
+          .. table.concat(rels, ', ') .. '), and the user was shown a warning. If these are generated '
+          .. 'or build artifacts, just carry on (mention it in one sentence of narration at most; do '
+          .. 'not stop to ask). Source code changes must go through the pairup edit/write tools.'
+    end
+  end
+  if #notes == 0 then return nil end
+  return table.concat(notes, '\n\n')
 end
 
 local function flush_held()
@@ -63,10 +127,12 @@ local function plan_open()
 end
 
 local function on_turn_end()
+  local back = require('pairup.back')
+  if back.on_turn_end() then return end
   if S.inbox then
     local m = S.inbox
     S.inbox = nil
-    return agent.send_user(m)
+    return M.agent().send_user(tracker.with_changes(m))
   end
   -- the agent stopped with work left: nudge it, but not forever
   local progress = #S.trail
@@ -76,20 +142,28 @@ local function on_turn_end()
     if (S.nudges or 0) < 2 then
       S.nudges = (S.nudges or 0) + 1
       ui.event('↻', 'plan not finished; nudging the agent to continue', 'PairupTool')
-      return agent.send_user(prompt.nudge)
+      return M.agent().send_user(tracker.with_changes(prompt.nudge))
     end
-    ui.event('⚠', 'agent stopped with plan items open; :PairupAsk to talk to it', 'PairupWarn')
+    ui.event('⚠', 'agent stopped with plan items open; ask it what\'s up (chat)', 'PairupWarn')
   end
 end
 
-agent.handlers = { pre_tool = pre_tool, on_turn_end = on_turn_end }
+M.handlers = { pre_tool = pre_tool, post_tool = post_tool, on_turn_end = on_turn_end }
 
 -- Commands -------------------------------------------------------------------
+local function need_session()
+  if S.session then return true end
+  ui.notify('no session here; say "let\'s implement this" in your agent, or :Pairup', vim.log.levels.WARN)
+  return false
+end
+
 function M.play()
-  if not S.session then return ui.notify('no session; run :Pairup first', vim.log.levels.WARN) end
+  if not need_session() then return end
   S.playing = true
   if not S.started then
-    if agent.start() then agent.send_user(prompt.kickoff(S.pending_note)) end
+    local a = M.agent()
+    a.handlers = M.handlers
+    if a.start() then a.send_user(prompt.kickoff(tracker.with_changes(S.pending_note), a)) end
     S.pending_note = nil
   end
   ui.event('▶', 'playing', 'PairupTitle')
@@ -98,8 +172,10 @@ function M.play()
 end
 
 function M.pause()
+  if not need_session() then return end
   S.playing = false
-  ui.event('⏸', 'paused', 'PairupTitle')
+  tracker.on_pause()
+  ui.event('⏸', 'paused — look around, change things; the agent will be told what you changed', 'PairupTitle')
   ui.render()
 end
 
@@ -108,7 +184,7 @@ function M.toggle()
 end
 
 function M.ask()
-  if not S.session then return ui.notify('no session; run :Pairup first', vim.log.levels.WARN) end
+  if not need_session() then return end
   if S.playing then M.pause() end
   S.chatting = true
   ui.render()
@@ -123,10 +199,11 @@ function M.user_message(text)
     local w = S.chat_waiter
     S.chat_waiter = nil
     ui.render()
-    return w(text)
+    return w(tracker.with_changes('The user replies:\n\n' .. text))
   end
   if typer.current then
-    typer.abort('interrupted', text)
+    -- report the user's other changes before the rollback touches the buffer
+    typer.abort('interrupted', tracker.with_changes(text))
     return
   end
   if not S.started then
@@ -141,7 +218,7 @@ function M.user_message(text)
     return
   end
   if not S.busy then
-    agent.send_user(text)
+    M.agent().send_user(tracker.with_changes(text))
     return
   end
   S.inbox = text
@@ -154,7 +231,7 @@ function M.continue()
   if S.chat_waiter then
     local w = S.chat_waiter
     S.chat_waiter = nil
-    w(nil)
+    w(tracker.with_changes(prompt.continue))
   end
   M.play()
 end
@@ -165,20 +242,39 @@ end
 
 function M.speed(wpm)
   wpm = tonumber(wpm)
-  if not wpm then return ui.notify(('speed: %d wpm'):format(S.wpm)) end
-  S.wpm = math.max(10, wpm)
+  if not wpm then return ui.notify(('speed: %d wpm ×%d'):format(S.wpm, S.mult)) end
+  S.wpm, S.mult = math.max(10, wpm), 1
+  ui.render()
+end
+
+--- Fast-forward: each press doubles the typing speed (up to ×16).
+function M.faster()
+  S.mult = S.mult >= 16 and 16 or S.mult * 2
+  ui.render()
+  vim.api.nvim_echo({ { ('pairup: ×%d  (%d wpm)'):format(S.mult, S.wpm * S.mult) } }, false, {})
+end
+
+function M.normal_speed()
+  S.mult = 1
+  ui.render()
+  vim.api.nvim_echo({ { ('pairup: ×1  (%d wpm)'):format(S.wpm) } }, false, {})
+end
+
+local function set_model(name)
+  S.model = name
+  local a = M.agent()
+  if a.running() then a.set_model(name) end
+  ui.event('●', 'model → ' .. name, 'PairupTitle')
+  S.model_actual = name
   ui.render()
 end
 
 function M.model(name)
-  if not name or name == '' then
-    return ui.notify('model: ' .. (S.model_actual or S.model or 'session default'))
-  end
-  S.model = name
-  if agent.running() then agent.set_model(name) end
-  ui.event('●', 'model → ' .. name, 'PairupTitle')
-  S.model_actual = name
-  ui.render()
+  if name and name ~= '' then return set_model(name) end
+  M.agent().list_models(function(models)
+    vim.ui.select(models, { prompt = 'pairup model (now: ' .. (S.model_actual or S.model or 'default') .. ')' },
+      function(choice) if choice then set_model(choice) end end)
+  end)
 end
 
 function M.trail()
@@ -199,8 +295,24 @@ function M.decisions()
   vim.cmd('split ' .. vim.fn.fnameescape(require('pairup.tools').decisions_file()))
 end
 
+function M.back()
+  if not need_session() then return end
+  require('pairup.back').request()
+end
+
 function M.stop()
-  agent.stop()
+  if S.session then M.agent().stop() end
+end
+
+function M.help()
+  local lines = { 'pairup keys' .. (S.session and '' or '  (no session in this nvim)'), '' }
+  for _, k in ipairs(M.key_order) do
+    local lhs = M.config.keys[k]
+    if lhs then lines[#lines + 1] = ('  %-12s %s'):format(lhs, M.key_desc[k]) end
+  end
+  lines[#lines + 1] = ''
+  lines[#lines + 1] = '  in the panels: <Space> play/pause, a ask, s skip, f faster, F 1×, ? help'
+  vim.api.nvim_echo({ { table.concat(lines, '\n') } }, false, {})
 end
 
 -- Session start --------------------------------------------------------------
@@ -211,6 +323,7 @@ end
 local function latest_handoff()
   local dir = S.state_dir() .. '/handoffs'
   local best, best_t
+  if not vim.uv.fs_stat(dir) then return nil end
   for name in vim.fs.dir(dir) do
     local st = vim.uv.fs_stat(dir .. '/' .. name)
     if st and (not best_t or st.mtime.sec > best_t) then best, best_t = name:gsub('%.json$', ''), st.mtime.sec end
@@ -221,8 +334,8 @@ end
 function M.start(id)
   if not vim.g.pairup_setup_done then M.setup(vim.g.pairup_config or {}) end
   id = (id and id ~= '') and id or latest_handoff()
-  if not id then return ui.notify('no handoff found; say "let\'s implement this" in Claude Code', vim.log.levels.WARN) end
-  if S.started then return ui.notify('a pairup session is already running here', vim.log.levels.WARN) end
+  if not id then return ui.notify('no handoff found; say "let\'s implement this" in your agent', vim.log.levels.WARN) end
+  if S.started then return ui.notify('a pairup session is already running in this nvim', vim.log.levels.WARN) end
   local info = {}
   local f = io.open(handoff_file(id), 'r')
   if f then
@@ -232,21 +345,57 @@ function M.start(id)
   S.reset()
   layout.reset()
   S.session = id
+  S.handoff = info
+  S.kind = info.agent or 'claude'
   S.cwd = info.cwd or vim.fn.getcwd()
-  if info.model and info.model ~= '' then S.model = info.model end
-  vim.cmd('cd ' .. vim.fn.fnameescape(S.cwd))
+  if info.model and info.model ~= vim.NIL and info.model ~= '' then S.model = info.model end
   layout.ensure_tab(U.root_of(S.cwd))
+  tracker.on_pause()
+  require('pairup.instance').update({ busy = true })
   ui.render()
-  ui.event('●', ('ready: forking design session %s\nin %s'):format(id, S.cwd), 'PairupTitle')
-  ui.event('·', ':PairupPlay to start · :PairupAsk to talk · :PairupPause · :PairupSkip', 'PairupTool')
-  vim.api.nvim_create_autocmd('VimLeavePre', { once = true, callback = function() agent.stop() end })
+  ui.event('●', ('ready: forking %s session %s\nin %s'):format(S.kind, id, S.cwd), 'PairupTitle')
+  ui.event('·', ('%s to start · %s to talk · %s for all keys'):format(
+    M.config.keys.toggle or ':PairupPlay', M.config.keys.ask or ':PairupAsk', M.config.keys.help or ':PairupHelp'),
+    'PairupTool')
+  vim.api.nvim_create_autocmd('VimLeavePre', { once = true, callback = function() M.stop() end })
 end
 
 -- Setup ----------------------------------------------------------------------
+M.key_order = { 'toggle', 'ask', 'continue', 'skip', 'faster', 'normal', 'model', 'trail', 'decisions', 'back', 'stop', 'help' }
+M.key_desc = {
+  toggle = 'play / pause', ask = 'pause & chat with the agent', continue = 'close chat & continue',
+  skip = 'finish the current edit instantly', faster = 'fast-forward: double typing speed',
+  normal = 'normal typing speed', model = 'pick model', trail = 'files read/edited (quickfix)',
+  decisions = 'decision log', back = 'send summary back to the design session', stop = 'kill the agent',
+  help = 'show these keys',
+}
 M.config = {
   wpm = 100,
-  keys = { toggle = '<leader>pp', ask = '<leader>pa', continue = '<leader>pc', skip = '<leader>ps', trail = '<leader>pt' },
+  keys = {
+    toggle = '<leader>pp', ask = '<leader>pa', continue = '<leader>pc', skip = '<leader>ps',
+    faster = '<leader>pf', normal = '<leader>pF', model = '<leader>pm', trail = '<leader>pt',
+    decisions = '<leader>pd', back = '<leader>pb', stop = '<leader>px', help = '<leader>p?',
+  },
+  -- single keys inside the plan/activity panels
+  panel_keys = { toggle = '<Space>', ask = 'a', skip = 's', faster = 'f', normal = 'F', help = '?' },
 }
+
+local function actions()
+  return {
+    toggle = M.toggle, ask = M.ask, continue = M.continue, skip = M.skip, faster = M.faster,
+    normal = M.normal_speed, model = function() M.model() end, trail = M.trail, decisions = M.decisions,
+    back = M.back, stop = M.stop, help = M.help,
+  }
+end
+
+function M.panel_keymaps(buf)
+  local acts = actions()
+  for k, lhs in pairs(M.config.panel_keys or {}) do
+    if lhs and acts[k] then
+      vim.keymap.set('n', lhs, acts[k], { buffer = buf, nowait = true, silent = true, desc = 'pairup ' .. k })
+    end
+  end
+end
 
 function M.setup(opts)
   vim.g.pairup_setup_done = true
@@ -256,14 +405,21 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd('ColorScheme', { callback = hl_defaults })
   chat.on_send = M.user_message
   chat.on_continue = M.continue
-  local maps = {
-    toggle = M.toggle, ask = M.ask, continue = M.continue, skip = M.skip, trail = M.trail,
-  }
+  tracker.setup()
+  if M.config.ignore_changes then vim.list_extend(tracker.ignore, M.config.ignore_changes) end
+  ui.on_panel_created = M.panel_keymaps
+  local acts = actions()
   for k, lhs in pairs(M.config.keys or {}) do
-    if lhs and maps[k] and vim.fn.maparg(lhs, 'n') == '' then
-      vim.keymap.set('n', lhs, maps[k], { desc = 'pairup ' .. k })
+    if lhs and acts[k] then
+      local existing = vim.fn.maparg(lhs, 'n', false, true)
+      if vim.tbl_isempty(existing) or (existing.desc or ''):match('^pairup') then
+        vim.keymap.set('n', lhs, acts[k], { desc = 'pairup ' .. M.key_desc[k] })
+      else
+        M.config.keys[k] = nil -- taken by the user's config: leave it alone
+      end
     end
   end
+  require('pairup.instance').register()
 end
 
 return M
