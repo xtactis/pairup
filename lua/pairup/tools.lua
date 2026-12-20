@@ -418,6 +418,7 @@ function M.impl.say(a, reply)
   local chat = require('pairup.chat')
   S.playing = false
   S.chatting = true
+  S.answering = false -- answered; waiting for the user again
   chat.append('agent', a.message or '')
   ui.event('💬', a.message or '', 'PairupAgent')
   S.chat_waiter = function(msg) reply(msg) end

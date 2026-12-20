@@ -19,6 +19,7 @@ local M = {
   inbox = nil,          -- user message waiting to be delivered at the next tool boundary
   chatting = false,     -- chat modal session active (between :PairupAsk and :PairupContinue)
   chat_waiter = nil,    -- say() continuation waiting for the user's reply
+  answering = false,    -- the user asked something; while paused, the agent may still look things up
   cost = 0,
   subagents = 0,        -- research agents currently running
 
@@ -38,7 +39,7 @@ local M = {
 
 function M.reset()
   M.started, M.busy, M.playing = false, false, false
-  M.held, M.inbox, M.chatting, M.chat_waiter = {}, nil, false, nil
+  M.held, M.inbox, M.chatting, M.chat_waiter, M.answering = {}, nil, false, nil, false
   M.plan, M.trail, M.touched = {}, {}, {}
   M.post_notes, M.bash_snaps, M.carry_note, M.mult = {}, {}, nil, 1
   M.fork_id, M.cost, M.subagents = nil, 0, 0

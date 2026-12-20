@@ -53,6 +53,13 @@ local function pairup_tool(name)
   return name and (name:match('^mcp__pairup__(.+)$') or name:match('^pairup_(.+)$'))
 end
 
+-- Paused means "don't change things under the user". While the agent is answering
+-- their question it may still search, read and run commands (shell commands are
+-- snapshotted, so file changes are still reported); edits wait for play.
+local function may_run(info)
+  return S.playing or (S.answering and (info.kind ~= 'mutating' or info.bash))
+end
+
 local function pre_tool(info, respond)
   if info.redirect then return respond({ deny = info.redirect }) end
   local pt = pairup_tool(info.name)
@@ -73,7 +80,7 @@ local function pre_tool(info, respond)
           .. 'the implementer makes the changes.' })
     end
     local function try_sub()
-      if not S.playing then
+      if not may_run(info) then
         table.insert(S.held, try_sub)
         ui.render()
         return
@@ -90,7 +97,7 @@ local function pre_tool(info, respond)
       if raw then return respond({ deny = tracker.with_changes(m) .. NOT_RUN }) end
       return respond({ deny = tracker.with_changes(prompt.interrupted(m)) })
     end
-    if not S.playing then
+    if not may_run(info) then
       table.insert(S.held, try)
       ui.render()
       return
@@ -162,6 +169,7 @@ local function plan_open()
 end
 
 local function on_turn_end()
+  S.answering = false
   local back = require('pairup.back')
   if back.on_turn_end() then return end
   if S.inbox then
@@ -219,6 +227,7 @@ end
 function M.pause()
   if not need_session() then return end
   S.playing = false
+  S.answering = false
   tracker.on_pause()
   ui.event('⏸', 'paused — look around, change things; the agent will be told what you changed', 'PairupTitle')
   ui.render()
@@ -246,6 +255,7 @@ end
 --- Get `text` to the agent by the quickest route. raw = an instruction from the
 --- editor (mode switch, diagram pick) rather than something the user said.
 function M.deliver(text, raw)
+  if not raw then S.answering = true end
   if S.chat_waiter then
     local w = S.chat_waiter
     S.chat_waiter = nil

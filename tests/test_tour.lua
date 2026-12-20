@@ -95,6 +95,18 @@ P.user_message('why line 42?')
 local r2 = wait2()
 ok(r2 and r2.text:find('why line 42?', 1, true) and r2.text:find('Answer with say', 1, true), 'question returned to agent')
 ok(S.show_waiter == nil and S.chat_waiter == nil, 'waiters cleared')
+
+-- the chat paused the agent; to answer, it may still run commands (regression:
+-- a held Bash call deadlocked the chat), but edits wait for play
+S.playing = false
+local v_bash, v_edit
+P.handlers.pre_tool({ id = 'b1', name = 'Bash', kind = 'mutating', bash = true }, function(v) v_bash = v end)
+ok(v_bash and v_bash.allow, 'bash runs while answering a question')
+S.mode = 'implement'
+P.handlers.pre_tool({ id = 'e1', name = 'mcp__pairup__edit', kind = 'mutating' }, function(v) v_edit = v end)
+ok(v_edit == nil and #S.held == 1, 'edit held while paused')
+S.mode = 'tour'
+S.held, S.bash_snaps, S.playing = {}, {}, true
 require('pairup.chat').close()
 
 -- the gate refuses edits in tour mode and show in implement mode
