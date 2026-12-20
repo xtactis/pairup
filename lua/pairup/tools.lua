@@ -15,10 +15,11 @@ local int = { type = 'integer' }
 M.defs = {
   {
     name = 'plan',
-    description = 'Set or extend the implementation plan shown in the user\'s plan panel. Call this '
-        .. 'before writing code. Each item is one step and lists the files you expect to touch '
-        .. '(paths relative to the project root, or absolute). Edits to files outside the plan are '
-        .. 'flagged to the user.',
+    description = 'Set or extend the plan shown in the user\'s plan panel. Implement mode: call this '
+        .. 'before writing code; each item is one step and lists the files you expect to touch '
+        .. '(paths relative to the project root, or absolute); edits to files outside the plan are '
+        .. 'flagged to the user. Tour mode: the outline of the tour, one item per stop or group of '
+        .. 'stops, with the files it shows.',
     inputSchema = {
       type = 'object',
       properties = {
@@ -109,6 +110,65 @@ M.defs = {
         alternatives = { type = 'string', description = 'What else you considered, briefly.' },
       },
       required = { 'decision', 'why' },
+    },
+  },
+  {
+    name = 'diagram',
+    description = 'Tour mode: draw a box-and-arrow diagram of the code being explained (components, '
+        .. 'functions, data stores, external services; arrows for calls or data flow). It is laid out '
+        .. 'automatically, top to bottom, and stays on screen beside the code; the box for the current '
+        .. 'stop is highlighted. Keep it to about 4-12 nodes with short labels. Calling it again '
+        .. 'replaces the diagram.',
+    inputSchema = {
+      type = 'object',
+      properties = {
+        title = str,
+        nodes = {
+          type = 'array',
+          items = {
+            type = 'object',
+            properties = {
+              id = { type = 'string', description = 'Short id, used by show(node=...).' },
+              label = { type = 'string', description = 'What it is, a few words.' },
+              detail = { type = 'string', description = 'Optional dim second line, e.g. the file or function.' },
+            },
+            required = { 'id', 'label' },
+          },
+        },
+        edges = {
+          type = 'array',
+          items = {
+            type = 'object',
+            properties = {
+              from = str, to = str,
+              label = { type = 'string', description = 'Optional, one or two words (e.g. "on error").' },
+            },
+            required = { 'from', 'to' },
+          },
+        },
+      },
+      required = { 'nodes', 'edges' },
+    },
+  },
+  {
+    name = 'show',
+    description = 'Tour mode: take the user to one stop of the tour. Opens the file with lines '
+        .. 'start_line..end_line highlighted, shows your explanation beside it, highlights the diagram '
+        .. 'node and marks the outline item. Then WAITS while the user reads: it returns when they press '
+        .. 'next (go on to the next stop) or ask a question (answer it with say).',
+    inputSchema = {
+      type = 'object',
+      properties = {
+        path = str,
+        start_line = int,
+        end_line = int,
+        title = { type = 'string', description = 'Short name for this stop.' },
+        explanation = { type = 'string', description = 'What this code does, why it matters in the bigger '
+            .. 'picture and how it connects to the previous stop. Markdown; refer to names and lines.' },
+        node = { type = 'string', description = 'Id of the diagram node this stop is about.' },
+        item = { type = 'string', description = 'Id of the outline (plan) item this stop belongs to.' },
+      },
+      required = { 'path', 'start_line', 'end_line', 'explanation' },
     },
   },
   {
@@ -230,6 +290,7 @@ function M.impl.plan(a, reply)
   end
   ui.event('☰', ('plan %s: %d items'):format(a.mode == 'append' and 'extended' or 'set', #items), 'PairupTitle')
   ui.render()
+  layout.fit()
   local out = { 'Plan is on the user\'s screen:' }
   for _, it in ipairs(S.plan) do out[#out + 1] = ('%s. [%s] %s'):format(it.id, it.status, it.title) end
   reply(table.concat(out, '\n'))
@@ -338,6 +399,19 @@ function M.impl.log_decision(a, reply)
   end
   ui.event('◆', 'decision: ' .. (a.decision or '') .. '\n' .. (a.why or ''), 'PairupDecision')
   reply('Logged to ' .. f)
+end
+
+function M.impl.diagram(a, reply)
+  local d, err = require('pairup.tour').set_diagram(a)
+  if not d then return reply('Diagram not drawn: ' .. err, true) end
+  ui.event('◇', ('diagram: %s (%d nodes)'):format(a.title or 'untitled', #(a.nodes or {})), 'PairupTitle')
+  local ids = {}
+  for _, n in ipairs(a.nodes or {}) do ids[#ids + 1] = tostring(n.id) end
+  reply(('Diagram is on screen (%dx%d). Node ids for show(node=...): %s'):format(d.width, d.height, table.concat(ids, ', ')))
+end
+
+function M.impl.show(a, reply)
+  require('pairup.tour').show(a, reply)
 end
 
 function M.impl.say(a, reply)

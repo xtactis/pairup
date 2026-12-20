@@ -1,0 +1,205 @@
+-- Tour mode: the agent walks the user through code, one stop at a time.
+--   show     opens a file range with an explanation and waits for the user
+--            to press next (or ask something),
+--   diagram  draws the moving parts in a side window; the box for the current
+--            stop is highlighted, boxes already visited are marked.
+-- The user can step back through earlier stops locally (no agent round trip).
+local S = require('pairup.state')
+local U = require('pairup.util')
+local ui = require('pairup.ui')
+local layout = require('pairup.layout')
+local Dg = require('pairup.diagram')
+local api = vim.api
+
+local M = {}
+local ns = api.nvim_create_namespace('pairup_diagram')
+
+M.NEXT = 'The user read this stop and pressed next. Continue with the next stop right away '
+    .. '(or, if this was the last one, wrap up the tour).'
+M.ASKED = 'They asked this while looking at the stop above. Answer with say (keep it short; call '
+    .. 'show if answering needs other code on screen). When they tell you to continue, carry on '
+    .. 'with the tour from where you were.'
+
+function M.diagram_buf()
+  local b, created = ui.panel_buf('pairup://diagram', 'pairup-diagram')
+  if created then
+    vim.keymap.set('n', '<CR>', M.select_node, { buffer = b, nowait = true, silent = true, desc = 'pairup diagram: go to node' })
+  end
+  return b
+end
+
+function M.notes_buf()
+  return (ui.panel_buf('pairup://notes', 'markdown'))
+end
+
+local function current_node()
+  local i = S.stop_view or #S.stops
+  return S.stops[i] and S.stops[i].node
+end
+
+--- Re-apply the diagram highlights: current stop's box, boxes already visited.
+function M.highlight()
+  if not S.diagram then return end
+  local d, buf = S.diagram.render, M.diagram_buf()
+  api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  local seen = {}
+  for _, st in ipairs(S.stops) do if st.node then seen[st.node] = true end end
+  local cur = current_node()
+  for id, b in pairs(d.boxes) do
+    local hl = id == cur and 'PairupDiagramActive' or seen[id] and 'PairupDiagramSeen' or nil
+    for r = b.r, b.r + b.h - 1 do
+      local s, e = Dg.byte_range(d, r, b.c, b.w)
+      if hl and e > s then api.nvim_buf_set_extmark(buf, ns, r, s, { end_col = e, hl_group = hl, priority = 200 }) end
+      if b.dim_from and r > b.r + b.dim_from - 1 and r < b.r + b.h - 1 and not hl then
+        local s2, e2 = Dg.byte_range(d, r, b.c + 1, b.w - 2)
+        if e2 > s2 then api.nvim_buf_set_extmark(buf, ns, r, s2, { end_col = e2, hl_group = 'PairupTool' }) end
+      end
+    end
+  end
+  -- keep the current box in view
+  local b = cur and d.boxes[cur]
+  local win = layout.diagram_win()
+  if b and win then
+    api.nvim_win_call(win, function()
+      local h = api.nvim_win_get_height(win)
+      local top = vim.fn.line('w0')
+      if b.r + 1 < top or b.r + b.h > top + h - 1 then
+        vim.fn.winrestview({ topline = math.max(1, b.r + 1 - math.floor((h - b.h) / 2)) })
+      end
+      local s = Dg.byte_range(d, b.r, b.c, 1)
+      pcall(api.nvim_win_set_cursor, win, { b.r + 1, s })
+    end)
+  end
+end
+
+function M.set_diagram(spec)
+  local d, err = Dg.render(spec)
+  if not d then return nil, err end
+  S.diagram = { spec = spec, render = d }
+  local buf = M.diagram_buf()
+  vim.bo[buf].modifiable = true
+  api.nvim_buf_set_lines(buf, 0, -1, false, d.lines)
+  vim.bo[buf].modifiable = false
+  layout.ensure_diagram(d.width, d.height, spec.title)
+  M.highlight()
+  return d
+end
+
+local function notes_lines(i, st, live)
+  local key = function(k, fallback)
+    local P = require('pairup')
+    local lhs = P.config.panel_keys and P.config.panel_keys[k]
+    return lhs or fallback
+  end
+  local lines = {}
+  local loc = U.relpath(st.path) .. ':' .. st.s .. (st.e ~= st.s and ('-' .. st.e) or '')
+  lines[#lines + 1] = ('## %d/%s · %s'):format(i, #S.plan > 0 and tostring(math.max(#S.plan, #S.stops)) or '?', st.title or loc)
+  lines[#lines + 1] = '`' .. loc .. '`'
+  lines[#lines + 1] = ''
+  vim.list_extend(lines, U.split_lines(vim.trim(st.text or '')))
+  lines[#lines + 1] = ''
+  if not live then
+    lines[#lines + 1] = ('_(an earlier stop: %s goes forward again)_'):format(key('next', 'n'))
+  elseif S.show_waiter then
+    lines[#lines + 1] = ('_%s next · %s back · %s ask_'):format(key('next', 'n'), key('prev', 'N'), key('ask', 'a'))
+  end
+  return lines
+end
+
+--- Put stop i on screen: code range, notes, diagram and outline.
+function M.render_stop(i)
+  local st = S.stops[i]
+  if not st then return end
+  local live = i == #S.stops
+  S.stop_view = (not live) and i or nil
+  local label = U.relpath(st.path) .. ':' .. st.s .. '-' .. st.e .. (st.title and ('  — ' .. st.title) or '')
+  layout.show_stop(st.path, st.s, st.e, label)
+  M.render_notes(i)
+  M.highlight()
+  ui.render()
+end
+
+function M.render_notes(i)
+  local st, live = S.stops[i], i == #S.stops
+  local buf = M.notes_buf()
+  vim.bo[buf].modifiable = true
+  api.nvim_buf_set_lines(buf, 0, -1, false, notes_lines(i, st, live))
+  vim.bo[buf].modifiable = false
+  for _, w in ipairs(vim.fn.win_findbuf(buf)) do pcall(api.nvim_win_set_cursor, w, { 1, 0 }) end
+end
+
+--- The show tool: put a stop on screen and wait for the user.
+function M.show(a, reply)
+  local path = U.abspath(a.path)
+  if not path then return reply('path is required', true) end
+  if not vim.uv.fs_stat(path) and vim.fn.bufexists(path) == 0 then return reply('File does not exist: ' .. path, true) end
+  local buf = U.file_buf(path)
+  local n = api.nvim_buf_line_count(buf)
+  local s = math.max(1, math.min(n, tonumber(a.start_line) or 1))
+  local e = math.max(s, math.min(n, tonumber(a.end_line) or s))
+  if a.node and S.diagram and not S.diagram.render.boxes[tostring(a.node)] then
+    return reply(('No diagram node with id %q (ids: %s).'):format(tostring(a.node),
+      table.concat(vim.tbl_keys(S.diagram.render.boxes), ', ')), true)
+  end
+  -- outline: this item is active, the one before is done
+  if a.item then
+    for _, it in ipairs(S.plan) do
+      if it.id == tostring(a.item) then it.status = 'active'
+      elseif it.status == 'active' then it.status = 'done' end
+    end
+  end
+  table.insert(S.stops, { path = path, s = s, e = e, title = a.title, text = a.explanation or '', node = a.node and tostring(a.node) })
+  table.insert(S.trail, { path = path, kind = 'tour', lnum = s })
+  ui.event('📍', ('%d. %s:%d-%d%s'):format(#S.stops, U.relpath(path), s, e, a.title and ('  — ' .. a.title) or ''), 'PairupActive')
+
+  local finished = false
+  local function finish(text)
+    if finished then return end
+    finished = true
+    S.show_waiter = nil
+    if S.chat_waiter == M._chat then S.chat_waiter = nil end
+    M._chat = nil
+    if not S.stop_view then M.render_notes(#S.stops) end -- drop the key hint
+    ui.render()
+    reply(text)
+  end
+  S.show_waiter = function() finish(M.NEXT) end
+  M._chat = function(msg, raw) finish(raw and msg or (msg .. '\n\n' .. M.ASKED)) end
+  S.chat_waiter = M._chat
+  M.render_stop(#S.stops)
+end
+
+function M.next()
+  if S.stop_view then
+    return M.render_stop(S.stop_view + 1)
+  end
+  if S.show_waiter then return S.show_waiter() end
+  if S.chat_waiter then return require('pairup').continue() end
+  if S.busy then return ui.notify('the agent is preparing the next stop') end
+  ui.notify('no stop is waiting; ask the agent something (chat) or switch modes')
+end
+
+function M.prev()
+  local i = (S.stop_view or #S.stops) - 1
+  if i < 1 then return ui.notify('this is the first stop') end
+  M.render_stop(i)
+end
+
+--- <CR> in the diagram: revisit the stop for that box, or ask the agent about it.
+function M.select_node()
+  if not S.diagram then return end
+  local pos = api.nvim_win_get_cursor(0)
+  local id = Dg.node_at(S.diagram.render, pos[1] - 1, pos[2])
+  if not id then return end
+  for i = #S.stops, 1, -1 do
+    if S.stops[i].node == id then return M.render_stop(i) end
+  end
+  local label = id
+  for _, nd in ipairs(S.diagram.spec.nodes or {}) do
+    if tostring(nd.id) == id then label = nd.label or id end
+  end
+  require('pairup').deliver(('The user picked "%s" (node %s) in the diagram and wants to look at it next. '
+    .. 'Show them that part (with show), then continue the tour.'):format(label, id), true)
+end
+
+return M

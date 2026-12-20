@@ -36,6 +36,8 @@ local function hl_defaults()
   set('PairupTitle', 'Title')
   set('PairupUser', 'String')
   set('PairupKey', 'Special')
+  set('PairupDiagramActive', 'IncSearch')
+  set('PairupDiagramSeen', 'DiffChange')
 end
 
 -- The gate ---------------------------------------------------------------------
@@ -47,8 +49,21 @@ end
 local NOT_RUN = '\n\nThis call was NOT executed so you can take this into account first; '
     .. 're-issue it if it is still appropriate.'
 
+local function pairup_tool(name)
+  return name and (name:match('^mcp__pairup__(.+)$') or name:match('^pairup_(.+)$'))
+end
+
 local function pre_tool(info, respond)
   if info.redirect then return respond({ deny = info.redirect }) end
+  local pt = pairup_tool(info.name)
+  if S.mode == 'tour' and (pt == 'edit' or pt == 'write') then
+    return respond({ deny = 'Tour mode is read-only: you explain, you do not change files. If the '
+        .. 'user wants this change made, they will switch you to implement mode.' })
+  end
+  if S.mode ~= 'tour' and pt == 'show' then
+    return respond({ deny = 'show is for tour mode. In implement mode, read with ' .. prompt.tool('read')
+        .. ' and narrate.' })
+  end
   if info.kind == 'say' or info.kind == 'meta' then return respond({ allow = true }) end
   if info.subagent then
     -- research agents: held while paused like everything else, but they never get
@@ -70,8 +85,9 @@ local function pre_tool(info, respond)
   end
   local function try()
     if S.inbox then
-      local m = S.inbox
-      S.inbox = nil
+      local m, raw = S.inbox, S.inbox_raw
+      S.inbox, S.inbox_raw = nil, false
+      if raw then return respond({ deny = tracker.with_changes(m) .. NOT_RUN }) end
       return respond({ deny = tracker.with_changes(prompt.interrupted(m)) })
     end
     if not S.playing then
@@ -150,8 +166,14 @@ local function on_turn_end()
   if back.on_turn_end() then return end
   if S.inbox then
     local m = S.inbox
-    S.inbox = nil
+    S.inbox, S.inbox_raw = nil, false
     return M.agent().send_user(tracker.with_changes(m))
+  end
+  if S.mode == 'tour' then
+    for _, it in ipairs(S.plan) do if it.status == 'active' then it.status = 'done' end end
+    ui.render()
+    ui.event('·', 'tour turn over: ask a follow-up (chat), or switch to implement mode', 'PairupTool')
+    return
   end
   if (S.subagents or 0) > 0 then
     ui.event('🔎', ('waiting for %d research agent%s'):format(S.subagents, S.subagents == 1 and '' or 's'), 'PairupTool')
@@ -218,11 +240,17 @@ end
 function M.user_message(text)
   chat.append('you', text)
   ui.event('»', text, 'PairupUser')
+  M.deliver(text)
+end
+
+--- Get `text` to the agent by the quickest route. raw = an instruction from the
+--- editor (mode switch, diagram pick) rather than something the user said.
+function M.deliver(text, raw)
   if S.chat_waiter then
     local w = S.chat_waiter
     S.chat_waiter = nil
     ui.render()
-    return w(tracker.with_changes('The user replies:\n\n' .. text))
+    return w(tracker.with_changes(raw and text or ('The user replies:\n\n' .. text)), raw)
   end
   if typer.current then
     -- report the user's other changes before the rollback touches the buffer
@@ -236,7 +264,7 @@ function M.user_message(text)
     return
   end
   if #S.held > 0 then
-    S.inbox = text
+    S.inbox, S.inbox_raw = text, raw or false
     flush_held()
     return
   end
@@ -244,19 +272,68 @@ function M.user_message(text)
     M.agent().send_user(tracker.with_changes(text))
     return
   end
-  S.inbox = text
-  chat.append('system', 'Queued: delivered at the agent\'s next step.')
+  S.inbox, S.inbox_raw = text, raw or false
+  if not raw then chat.append('system', 'Queued: delivered at the agent\'s next step.') end
 end
 
 function M.continue()
   chat.close()
   S.chatting = false
+  if S.show_waiter then
+    -- a tour stop is waiting: continue = next
+    M.play()
+    return S.show_waiter()
+  end
   if S.chat_waiter then
     local w = S.chat_waiter
     S.chat_waiter = nil
-    w(tracker.with_changes(prompt.continue))
+    w(tracker.with_changes(S.mode == 'tour' and prompt.continue_tour or prompt.continue))
   end
   M.play()
+end
+
+-- Tour -------------------------------------------------------------------------
+function M.next()
+  if not need_session() then return end
+  if not S.started then return M.play() end
+  if not S.playing then M.play() end
+  require('pairup.tour').next()
+end
+
+function M.prev()
+  if not need_session() then return end
+  require('pairup.tour').prev()
+end
+
+--- Switch between implement and tour mode (target nil = the other one).
+--- text: what to explain / implement; asked for when nil.
+function M.switch_mode(target, text)
+  if not need_session() then return end
+  target = target or (S.mode == 'tour' and 'implement' or 'tour')
+  if text == nil then
+    local q = target == 'tour' and 'Tour: what should the agent explain? '
+        or 'Implement: what should the agent do? (empty = what you discussed) '
+    return vim.ui.input({ prompt = q }, function(answer)
+      if answer == nil then return end
+      M.switch_mode(target, answer)
+    end)
+  end
+  S.mode = target
+  S.stop_view = nil
+  local t = layout.current()
+  if t then layout.ensure_panels(t) end
+  ui.event('⇄', target == 'tour' and ('tour mode' .. (text ~= '' and (': ' .. text) or ''))
+    or ('implement mode' .. (text ~= '' and (': ' .. text) or '')), 'PairupTitle')
+  ui.render()
+  local msg = prompt.switch(target, text)
+  if not S.started then
+    S.pending_note = (S.pending_note and (S.pending_note .. '\n\n') or '') .. msg
+    return M.play()
+  end
+  S.playing = true
+  M.deliver(msg, true)
+  flush_held()
+  ui.render()
 end
 
 function M.skip()
@@ -334,7 +411,8 @@ function M.help()
     if lhs then lines[#lines + 1] = ('  %-12s %s'):format(lhs, M.key_desc[k]) end
   end
   lines[#lines + 1] = ''
-  lines[#lines + 1] = '  in the panels: <Space> play/pause, a ask, s skip, f faster, F 1×, ? help'
+  lines[#lines + 1] = '  in the panels: <Space> play/pause, a ask, s skip, f faster, F 1×, n/N next/previous stop, ? help'
+  lines[#lines + 1] = '  in the diagram: <CR> on a box revisits its stop (or asks the agent to show it)'
   vim.api.nvim_echo({ { table.concat(lines, '\n') } }, false, {})
 end
 
@@ -370,23 +448,34 @@ function M.start(id)
   S.session = id
   S.handoff = info
   S.kind = info.agent or 'claude'
+  S.mode = info.mode == 'tour' and 'tour' or 'implement'
   S.cwd = info.cwd or vim.fn.getcwd()
   if info.model and info.model ~= vim.NIL and info.model ~= '' then S.model = info.model end
   layout.ensure_tab(U.root_of(S.cwd))
   tracker.on_pause()
   require('pairup.instance').update({ busy = true })
   ui.render()
-  ui.event('●', ('ready: forking %s session %s\nin %s'):format(S.kind, id, S.cwd), 'PairupTitle')
-  ui.event('·', ('%s to start · %s to talk · %s for all keys'):format(
-    M.config.keys.toggle or ':PairupPlay', M.config.keys.ask or ':PairupAsk', M.config.keys.help or ':PairupHelp'),
-    'PairupTool')
+  ui.event('●', ('ready: forking %s session %s for %s\nin %s'):format(S.kind, id,
+    S.mode == 'tour' and 'a tour' or 'implementation', S.cwd), 'PairupTitle')
+  if S.mode == 'tour' then
+    ui.event('·', ('%s next stop · %s previous · %s ask · %s for all keys'):format(
+      M.config.keys.next or ':PairupNext', M.config.keys.prev or ':PairupPrev', M.config.keys.ask or ':PairupAsk',
+      M.config.keys.help or ':PairupHelp'), 'PairupTool')
+  else
+    ui.event('·', ('%s to start · %s to talk · %s for all keys'):format(
+      M.config.keys.toggle or ':PairupPlay', M.config.keys.ask or ':PairupAsk', M.config.keys.help or ':PairupHelp'),
+      'PairupTool')
+  end
   vim.api.nvim_create_autocmd('VimLeavePre', { once = true, callback = function() M.stop() end })
+  -- a tour is read-only, so it starts preparing right away
+  if info.autostart or (S.mode == 'tour' and info.autostart == nil) then vim.schedule(M.play) end
 end
 
 -- Setup ----------------------------------------------------------------------
-M.key_order = { 'toggle', 'ask', 'continue', 'skip', 'faster', 'normal', 'model', 'trail', 'decisions', 'back', 'stop', 'help' }
+M.key_order = { 'toggle', 'ask', 'continue', 'next', 'prev', 'mode', 'skip', 'faster', 'normal', 'model', 'trail', 'decisions', 'back', 'stop', 'help' }
 M.key_desc = {
   toggle = 'play / pause', ask = 'pause & chat with the agent', continue = 'close chat & continue',
+  next = 'tour: next stop', prev = 'tour: previous stop', mode = 'switch tour ⇄ implement mode',
   skip = 'finish the current edit instantly', faster = 'fast-forward: double typing speed',
   normal = 'normal typing speed', model = 'pick model', trail = 'files read/edited (quickfix)',
   decisions = 'decision log', back = 'send summary back to the design session', stop = 'kill the agent',
@@ -396,16 +485,18 @@ M.config = {
   wpm = 100,
   keys = {
     toggle = '<leader>pp', ask = '<leader>pa', continue = '<leader>pc', skip = '<leader>ps',
+    next = '<leader>pn', prev = '<leader>pN', mode = '<leader>pi',
     faster = '<leader>pf', normal = '<leader>pF', model = '<leader>pm', trail = '<leader>pt',
     decisions = '<leader>pd', back = '<leader>pb', stop = '<leader>px', help = '<leader>p?',
   },
   -- single keys inside the plan/activity panels
-  panel_keys = { toggle = '<Space>', ask = 'a', skip = 's', faster = 'f', normal = 'F', help = '?' },
+  panel_keys = { toggle = '<Space>', ask = 'a', skip = 's', faster = 'f', normal = 'F', help = '?', next = 'n', prev = 'N' },
 }
 
 local function actions()
   return {
     toggle = M.toggle, ask = M.ask, continue = M.continue, skip = M.skip, faster = M.faster,
+    next = M.next, prev = M.prev, mode = function() M.switch_mode() end,
     normal = M.normal_speed, model = function() M.model() end, trail = M.trail, decisions = M.decisions,
     back = M.back, stop = M.stop, help = M.help,
   }

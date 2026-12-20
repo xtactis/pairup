@@ -29,10 +29,39 @@ step:
 
 The agent is told to build on your changes, not revert them.
 
+## Tour mode: learning a codebase
+
+Ask *"show me how X works"* (or *"walk me through X, I want to change Y"*) and
+the `pairup-tour` skill forks the session into neovim in **tour mode**. The
+guide explores quietly, then:
+
+- draws a **diagram** of the moving parts in a side window: boxes and arrows,
+  laid out automatically. The box for the stop you're on is highlighted, and
+  boxes you've already seen are marked;
+- lists the **outline** of the tour;
+- takes you to one **stop** at a time. Each stop opens the file with the
+  important lines highlighted and puts an explanation beside them: what the
+  code does, why it matters in the bigger picture, and how it connects to the
+  previous stop.
+
+Nothing moves on until you press **next** (`<leader>pn`, or `n` in the
+panels):
+- `<leader>pN` / `N` steps back through earlier stops without asking the agent.
+- `<CR>` on a diagram box jumps to its stop, or asks the guide to show it.
+- `<leader>pa` asks a question; the guide answers in the chat, and continuing
+  resumes the tour.
+
+Tours are read-only (edit/write are refused), so they start on their own.
+When you know what to change, `<leader>pi` switches the same session to
+implement mode with everything it just showed you in context. It works the
+other way too: mid-implementation, switch to tour mode to have something
+explained. `:PairupTour [question]` and `:PairupImplement [what]` do the same
+from the command line.
+
 ## Install
 
 ```sh
-./install.sh   # ~/.local/bin/pairup(+ -mcp-bridge), the nvim package, the skill for Claude Code and opencode
+./install.sh   # ~/.local/bin/pairup(+ -mcp-bridge), the nvim package, the pairup + pairup-tour skills for Claude Code and opencode
 ```
 
 This needs neovim 0.11 or newer, python3 and curl, plus either `claude`
@@ -47,6 +76,9 @@ both.
 | `<leader>pp` | `<Space>` | Play or pause. Starts the agent the first time. |
 | `<leader>pa` | `a` | Pause and chat. Your message reaches the agent at its next step. If it's mid-edit, the edit rolls back, and after you continue it replays instantly up to where it stopped. |
 | `<leader>pc` | | Continue (or `<C-c>` in the chat). |
+| `<leader>pn` | `n` | Tour: next stop. |
+| `<leader>pN` | `N` | Tour: previous stop (local, no agent round trip). |
+| `<leader>pi` | | Switch between tour and implement mode; asks what to explain or build. |
 | `<leader>ps` | `s` | Finish the current edit instantly. |
 | `<leader>pf` | `f` | Fast-forward: each press doubles the typing speed, up to ×16. |
 | `<leader>pF` | `F` | Back to normal speed. |
@@ -60,7 +92,8 @@ both.
 A key is skipped if your config already maps it. Change keys with
 `require('pairup').setup({ keys = { toggle = '<F5>', ... }, panel_keys = {...}, wpm = 100 })`
 or `vim.g.pairup_config`. Every key also has a command: `:PairupPlay`, `:PairupPause`,
-`:PairupToggle`, `:PairupAsk`, `:PairupContinue`, `:PairupSkip`,
+`:PairupToggle`, `:PairupAsk`, `:PairupContinue`, `:PairupNext`, `:PairupPrev`,
+`:PairupTour [question]`, `:PairupImplement [what]`, `:PairupSkip`,
 `:PairupFaster`, `:PairupNormalSpeed`, `:PairupSpeed <wpm>`,
 `:PairupModel`/`:ChooseModel`, `:PairupTrail`, `:PairupDecisions`,
 `:PairupBack`, `:PairupStop`, `:PairupHelp`, and `:Pairup [session]` to open a
@@ -108,8 +141,10 @@ or `$PAIRUP_STATE_DIR` if set.
 nvim --headless -u NONE -l tests/test_diff.lua      # diff engine, randomised
 nvim --headless -u NONE -l tests/test_tools.lua     # edit/write/read/interrupt/resume/skip/multi-repo
 nvim --headless -u NONE -l tests/test_tracker.lua   # user changes reach the agent; shell writes flagged
+nvim --headless -u NONE -l tests/test_tour.lua      # diagram layout, show/next/back/questions, mode gate
 tests/e2e.sh                                        # real Claude Code (haiku)
 tests/e2e_opencode.sh                               # real opencode v2 (MODEL=provider/model, default OpenRouter haiku)
+tests/e2e_tour.sh                                   # a real tour of a small notes app (AGENT=claude|opencode)
 ```
 
 The end-to-end runs cover the whole loop: design, handoff, plan, typed edits,

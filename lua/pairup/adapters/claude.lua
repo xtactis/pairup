@@ -39,7 +39,7 @@ local function classify(input)
     subagent = input.agent_id ~= nil, agent_type = input.agent_type }
   if not info.subagent then
     -- the implementer works through the editor; only researchers read directly
-    if name == 'Read' then
+    if name == 'Read' and S.mode ~= 'tour' then
       info.redirect = 'In pairup mode, read files with ' .. prompt.tool('read')
           .. ' so the user sees them (or have the researcher subagent dig through files for you).'
     elseif (name == 'Agent' or name == 'Task') and tin.subagent_type ~= 'researcher' then

@@ -98,7 +98,7 @@ local function classify(ev)
   local info = { id = id, name = action, kind = kind, bash = action == 'shell',
     subagent = ev.sessionID ~= S.fork_id }
   if not info.subagent then
-    if action == 'read' then
+    if action == 'read' and S.mode ~= 'tour' then
       info.redirect = 'In pairup mode, read files with ' .. prompt.tool('read')
           .. ' so the user sees them (or have the explore subagent search for you).'
     elseif action == 'subagent' and not M.research_agents[(ev.resources or {})[1] or ''] then

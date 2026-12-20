@@ -30,6 +30,12 @@ cmd('PairupNormalSpeed', function() p().normal_speed() end, {})
 cmd('PairupSpeed', function(o) p().speed(o.args) end, { nargs = '?' })
 cmd('PairupTrail', function() p().trail() end, { desc = 'Quickfix list of files the agent read/edited' })
 cmd('PairupDecisions', function() p().decisions() end, {})
+cmd('PairupNext', function() p().next() end, { desc = 'Tour: next stop' })
+cmd('PairupPrev', function() p().prev() end, { desc = 'Tour: previous stop' })
+cmd('PairupTour', function(o) p().switch_mode('tour', o.args ~= '' and o.args or nil) end,
+  { nargs = '?', desc = 'Switch to tour mode: the agent explains code' })
+cmd('PairupImplement', function(o) p().switch_mode('implement', o.args) end,
+  { nargs = '?', desc = 'Switch to implement mode' })
 cmd('PairupBack', function() p().back() end, { desc = 'Send a summary back to the design session' })
 cmd('PairupStop', function() p().stop() end, { desc = 'Kill the agent process' })
 cmd('PairupHelp', function() p().help() end, {})

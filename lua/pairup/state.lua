@@ -8,6 +8,7 @@ local M = {
   wpm = 100,            -- typing speed
   mult = 1,             -- fast-forward multiplier
   kind = 'claude',      -- which agent: 'claude' | 'opencode'
+  mode = 'implement',   -- 'implement' (live typing) | 'tour' (read-only walkthrough)
   handoff = {},         -- the handoff record (design pane, etc.)
   auto_approve = false, -- tests only: approve every permission prompt
 
@@ -27,6 +28,12 @@ local M = {
   plan = {},            -- { {id=, title=, files={}, status=} }
   trail = {},           -- { {path=, kind='read'|'edit', lnum=} }
   touched = {},         -- path -> true (edited files)
+
+  stops = {},           -- tour: { {path, s, e, title, text, node} } in the order shown
+  stop_view = nil,      -- tour: index of an earlier stop the user is looking back at
+  show_waiter = nil,    -- tour: show() continuation waiting for "next"
+  diagram = nil,        -- tour: { spec, render }
+  inbox_raw = false,    -- the inbox message is an instruction, not something to answer
 }
 
 function M.reset()
@@ -35,6 +42,8 @@ function M.reset()
   M.plan, M.trail, M.touched = {}, {}, {}
   M.post_notes, M.bash_snaps, M.carry_note, M.mult = {}, {}, nil, 1
   M.fork_id, M.cost, M.subagents = nil, 0, 0
+  M.stops, M.stop_view, M.show_waiter, M.diagram, M.inbox_raw = {}, nil, nil, nil, false
+  M.mode = 'implement'
 end
 
 function M.state_dir()

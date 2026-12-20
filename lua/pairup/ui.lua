@@ -7,17 +7,19 @@ local M = {}
 local ns = api.nvim_create_namespace('pairup_ui')
 M.on_panel_created = function(_) end
 
-local function make_buf(name, ft)
+--- A side-panel buffer (created once); returns buf, created.
+function M.panel_buf(name, ft)
   local existing = vim.fn.bufnr(name)
-  if existing ~= -1 then return existing end
+  if existing ~= -1 then return existing, false end
   local b = api.nvim_create_buf(false, true)
   api.nvim_buf_set_name(b, name)
   vim.bo[b].filetype = ft
   vim.bo[b].bufhidden = 'hide'
   vim.bo[b].modifiable = false
   M.on_panel_created(b)
-  return b
+  return b, true
 end
+local function make_buf(name, ft) return (M.panel_buf(name, ft)) end
 
 function M.plan_buf() return make_buf('pairup://plan', 'pairup-plan') end
 function M.log_buf() return make_buf('pairup://activity', 'pairup-log') end
@@ -103,13 +105,17 @@ function M.status_line()
   local okp, P = pcall(require, 'pairup')
   local key = okp and P.config and P.config.keys and P.config.keys.toggle
   key = key and key:gsub('<leader>', vim.g.mapleader == ' ' and '␣' or (vim.g.mapleader or '\\')) or ':PairupPlay'
+  local tour = S.mode == 'tour'
+  local nkey = okp and P.config and P.config.keys and P.config.keys.next
+  nkey = nkey and nkey:gsub('<leader>', vim.g.mapleader == ' ' and '␣' or (vim.g.mapleader or '\\')) or ':PairupNext'
   local st = not S.started and (S.playing and '▶ STARTING' or ('⏸ READY — press ' .. key))
+      or S.show_waiter and ('📖 YOUR TURN — ' .. nkey .. ' next')
       or S.chat_waiter and '💬 WAITING FOR YOU'
       or (not S.playing) and '⏸ PAUSED'
-      or S.busy and '▶ WORKING' or '■ IDLE'
+      or S.busy and (tour and '… PREPARING' or '▶ WORKING') or '■ IDLE'
   local model = S.model_actual or S.model or 'default model'
   local cost = S.cost > 0 and ('  $%.2f'):format(S.cost) or ''
-  local speed = S.mult > 1 and ('%dwpm ×%d'):format(S.wpm, S.mult) or ('%dwpm'):format(S.wpm)
+  local speed = tour and 'tour' or S.mult > 1 and ('%dwpm ×%d'):format(S.wpm, S.mult) or ('%dwpm'):format(S.wpm)
   local research = (S.subagents or 0) > 0 and ('  🔎%d'):format(S.subagents) or ''
   return ('%s  %s  %s%s%s'):format(st, speed, model, cost, research)
 end
@@ -135,17 +141,18 @@ function M.render()
   end
   add(M.status_line(), 'PairupTitle')
   add('')
+  local tour = S.mode == 'tour'
   if #S.plan == 0 then
-    add('no plan yet', 'PairupTool')
+    add(tour and 'no outline yet (the agent is exploring)' or 'no plan yet', 'PairupTool')
   else
     local done = 0
     for _, it in ipairs(S.plan) do if it.status == 'done' then done = done + 1 end end
-    add(('PLAN  %d/%d'):format(done, #S.plan), 'PairupTitle')
+    add(('%s  %d/%d'):format(tour and 'TOUR' or 'PLAN', done, #S.plan), 'PairupTitle')
     local icons = { pending = '○', active = '▶', done = '✔', dropped = '✗' }
     for _, it in ipairs(S.plan) do
       local hl = it.status == 'done' and 'PairupTool' or it.status == 'active' and 'PairupActive' or nil
       add(('%s %s. %s'):format(icons[it.status] or '○', it.id, it.title), hl)
-      if it.files and #it.files > 0 then add('     ' .. table.concat(it.files, ', '), 'PairupTool') end
+      if it.files and #it.files > 0 and not tour then add('     ' .. table.concat(it.files, ', '), 'PairupTool') end
     end
   end
   local touched = vim.tbl_keys(S.touched)
@@ -166,7 +173,9 @@ function M.render()
   if ok and P.config and P.config.keys then
     local k = P.config.keys
     local leg = {}
-    for _, e in ipairs({ { 'toggle', '▶/⏸' }, { 'ask', 'chat' }, { 'skip', 'skip' }, { 'faster', '»' }, { 'help', 'keys' } }) do
+    local legend = tour and { { 'next', 'next' }, { 'prev', 'back' }, { 'ask', 'ask' }, { 'mode', 'implement' }, { 'help', 'keys' } }
+        or { { 'toggle', '▶/⏸' }, { 'ask', 'chat' }, { 'skip', 'skip' }, { 'faster', '»' }, { 'help', 'keys' } }
+    for _, e in ipairs(legend) do
       if k[e[1]] then leg[#leg + 1] = k[e[1]]:gsub('<leader>', vim.g.mapleader == ' ' and '␣' or (vim.g.mapleader or '\\')) .. ' ' .. e[2] end
     end
     if #leg > 0 then

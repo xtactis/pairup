@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """pairup: hand a Claude Code design session off to neovim for live implementation.
 
-  pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR]
+  pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR] [--mode tour]
                                              record the handoff and open neovim: a neovim already
                                              open in that repo, else a new herdr tab / tmux window,
                                              else print the command to run
+  pairup tour <session-id> [...]             same, but for a guided tour of the code (read-only)
   pairup open [<session-id>]                 start neovim on a handoff (runs in the current terminal)
   pairup list                                recent handoffs
 """
@@ -137,6 +138,9 @@ def opt(args, name, default=None):
 def cmd_handoff(args):
     session = args[0] if args and not args[0].startswith("-") else ""
     model, agent, cwd = opt(args, "--model"), opt(args, "--agent"), opt(args, "--cwd")
+    mode = opt(args, "--mode", "implement")
+    if mode not in ("implement", "tour"):
+        die("--mode is implement or tour")
     # Called from inside an agent: work out which one. The skill passes
     # ${CLAUDE_SESSION_ID}, which Claude Code substitutes and opencode doesn't.
     if not agent:
@@ -147,7 +151,7 @@ def cmd_handoff(args):
     if agent == "opencode" and not session.startswith("ses_"):
         session = os.environ.get("OPENCODE_SESSION_ID", "")
     if not session:
-        die("usage: pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR]")
+        die("usage: pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR] [--mode tour]")
     transcript = None
     if agent == "claude":
         transcript = find_transcript(session)
@@ -158,16 +162,17 @@ def cmd_handoff(args):
     os.makedirs(HANDOFFS, exist_ok=True)
     with open(os.path.join(HANDOFFS, f"{session}.json"), "w") as f:
         json.dump({"session": session, "cwd": cwd, "model": model, "transcript": transcript,
-                   "created": time.time(), "agent": agent,
+                   "created": time.time(), "agent": agent, "mode": mode,
                    # where the design session lives, for :PairupBack
                    "herdr_pane": os.environ.get("HERDR_PANE_ID"), "tmux_pane": os.environ.get("TMUX_PANE")},
                   f, indent=2)
 
+    start = ("The tour starts by itself; press <leader>pn there for each next stop."
+             if mode == "tour" else "Press <leader>pp or :PairupPlay there to start.")
     reused = reuse_nvim(cwd, session)
     if reused:
         focus_pane(reused)
-        print(f"Opened in the neovim already running in this repo (pid {reused['pid']}), in a new tab. "
-              "Press <leader>pp there to start.")
+        print(f"Opened in the neovim already running in this repo (pid {reused['pid']}), in a new tab. {start}")
         return
 
     launch = f"pairup open {session}"
@@ -175,12 +180,12 @@ def cmd_handoff(args):
     if os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr"):
         err = open_in_herdr(cwd, launch)
         if not err:
-            print(f"Opened neovim in a new herdr tab (cwd {cwd}). Press <leader>pp or :PairupPlay there to start.")
+            print(f"Opened neovim in a new herdr tab (cwd {cwd}). {start}")
             return
     elif os.environ.get("TMUX") and shutil.which("tmux"):
         err = open_in_tmux(cwd, launch)
         if not err:
-            print(f"Opened neovim in a new tmux window (cwd {cwd}). Press <leader>pp or :PairupPlay there to start.")
+            print(f"Opened neovim in a new tmux window (cwd {cwd}). {start}")
             return
     if err:
         print(f"({err})")
@@ -213,7 +218,7 @@ def cmd_list(_):
         with open(p) as f:
             info = json.load(f)
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(info.get("created", 0)))
-        print(f"{when}  {info['session']}  {info.get('cwd')}")
+        print(f"{when}  {info.get('mode', 'implement'):9}  {info['session']}  {info.get('cwd')}")
 
 
 def main():
@@ -221,7 +226,8 @@ def main():
         print(__doc__)
         return
     cmd, args = sys.argv[1], sys.argv[2:]
-    {"handoff": cmd_handoff, "open": cmd_open, "list": cmd_list}.get(cmd, lambda _: die(f"unknown command {cmd}"))(args)
+    {"handoff": cmd_handoff, "tour": lambda a: cmd_handoff(a + ["--mode", "tour"]),
+     "open": cmd_open, "list": cmd_list}.get(cmd, lambda _: die(f"unknown command {cmd}"))(args)
 
 
 if __name__ == "__main__":

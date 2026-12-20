@@ -28,14 +28,37 @@ local function in_tab(t, fn)
   return fn()
 end
 
+-- Tour mode adds a notes window (the current stop's explanation) between the
+-- plan and the activity log, and a diagram window on top when there is one.
+local function add_notes(t)
+  local ui = require('pairup.ui')
+  local cur = api.nvim_get_current_win()
+  api.nvim_set_current_win(t.log)
+  vim.cmd('aboveleft split')
+  t.notes = api.nvim_get_current_win()
+  api.nvim_win_set_buf(t.notes, require('pairup.tour').notes_buf())
+  panel_opts(t.notes)
+  vim.wo[t.notes].conceallevel = 2
+  api.nvim_win_set_height(t.log, 5)
+  vim.wo[t.log].winfixheight = true
+  if valid(cur) then api.nvim_set_current_win(cur) end
+  M.fit(t)
+  ui.render()
+end
+
 function M.ensure_panels(t)
-  if valid(t.plan) and valid(t.log) then return end
+  local want_notes = S.mode == 'tour'
+  if valid(t.plan) and valid(t.log) then
+    if want_notes and not valid(t.notes) then in_tab(t, function() add_notes(t) end) end
+    return
+  end
   local ui = require('pairup.ui')
   in_tab(t, function()
     local cur = api.nvim_get_current_win()
-    for _, w in ipairs({ t.plan, t.log }) do
+    for _, w in ipairs({ t.plan, t.log, t.notes, t.diagram }) do
       if valid(w) and #api.nvim_tabpage_list_wins(t.tab) > 1 then api.nvim_win_close(w, true) end
     end
+    t.notes, t.diagram = nil, nil
     vim.cmd('botright vsplit')
     t.plan = api.nvim_get_current_win()
     api.nvim_win_set_buf(t.plan, ui.plan_buf())
@@ -47,12 +70,60 @@ function M.ensure_panels(t)
     panel_opts(t.log)
     api.nvim_win_set_height(t.plan, math.max(8, math.floor(vim.o.lines / 3)))
     vim.wo[t.plan].winfixheight = true
+    if want_notes then add_notes(t) end
     if valid(cur) then api.nvim_set_current_win(cur) end
   end)
 end
 
+--- Tour mode: size the outline to its content so the notes get the room.
+function M.fit(t)
+  t = t or M.current()
+  if not t or S.mode ~= 'tour' or not valid(t.plan) then return end
+  -- status, blank, title, items, blank, key legend
+  local want = math.max(5, math.min(#S.plan + 5, math.floor(vim.o.lines / 4)))
+  api.nvim_win_set_height(t.plan, want)
+  if valid(t.log) then api.nvim_win_set_height(t.log, 5) end
+end
+
+function M.current()
+  for _, t in pairs(tabs) do
+    if api.nvim_tabpage_is_valid(t.tab) then return t end
+  end
+end
+
+function M.diagram_win()
+  local t = M.current()
+  return t and valid(t.diagram) and t.diagram or nil
+end
+
+--- Show (or resize) the diagram window above the plan; widens the panel column to fit.
+function M.ensure_diagram(width, height, title)
+  local t = M.current()
+  if not t then return end
+  M.ensure_panels(t)
+  in_tab(t, function()
+    local cur = api.nvim_get_current_win()
+    if not valid(t.diagram) then
+      api.nvim_set_current_win(t.plan)
+      vim.cmd('aboveleft split')
+      t.diagram = api.nvim_get_current_win()
+      api.nvim_win_set_buf(t.diagram, require('pairup.tour').diagram_buf())
+      panel_opts(t.diagram)
+      vim.wo[t.diagram].wrap = false
+      vim.wo[t.diagram].sidescrolloff = 4
+      vim.wo[t.diagram].winfixheight = true
+    end
+    vim.wo[t.diagram].winbar = '%#PairupWinbar# ◇ ' .. ((title and title ~= '') and title:gsub('%%', '%%%%') or 'diagram')
+    local w = math.max(M.panel_width, math.min(width + 2, math.floor(vim.o.columns * 0.5)))
+    api.nvim_win_set_width(t.diagram, w)
+    api.nvim_win_set_height(t.diagram, math.max(6, math.min(height + 1, math.floor(vim.o.lines * 0.4))))
+    if valid(cur) then api.nvim_set_current_win(cur) end
+  end)
+  M.fit(t)
+end
+
 local function is_panel(t, w)
-  if w == t.plan or w == t.log then return true end
+  if w == t.plan or w == t.log or w == t.notes or w == t.diagram then return true end
   for _, r in ipairs(t.refs) do if r.win == w then return true end end
   -- floating windows don't count
   return api.nvim_win_get_config(w).relative ~= ''
@@ -100,7 +171,8 @@ local function prune_refs(t)
 end
 
 --- Bring `path` up in the tab's main window; returns win, buf.
-function M.show_main(path)
+function M.show_main(path, opts)
+  opts = opts or {}
   local t = M.ensure_tab(U.root_of(path))
   return in_tab(t, function()
     local win = ensure_main(t)
@@ -110,7 +182,7 @@ function M.show_main(path)
       api.nvim_win_set_buf(win, buf)
       -- keep the file we just left on screen as context, like a person would
       local prev_name = api.nvim_buf_get_name(prev)
-      if prev_name ~= '' and vim.bo[prev].buftype == '' and vim.uv.fs_stat(prev_name)
+      if opts.keep_prev ~= false and prev_name ~= '' and vim.bo[prev].buftype == '' and vim.uv.fs_stat(prev_name)
           and U.root_of(prev_name) == t.root then
         local cur = api.nvim_get_current_win()
         M.show_ref(prev_name, vim.fn.line('.', win), nil, nil, 'previous file', false)
@@ -198,6 +270,16 @@ function M.show_ref(path, top, s, e, why, pin)
     api.nvim_set_current_win(ref.win)
     return ref.win
   end)
+end
+
+--- Tour mode: open `path` in the main window with lines [s, e] highlighted.
+function M.show_stop(path, s, e, label)
+  -- earlier stops are a keypress away (previous stop), so the code gets the room
+  local win, buf = M.show_main(path, { keep_prev = false })
+  winbar(win, '📖 ' .. label)
+  highlight(buf, s, e)
+  view(win, s)
+  return win, buf
 end
 
 function M.tabs() return tabs end
