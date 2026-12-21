@@ -4,6 +4,28 @@ Watch an agent implement a design live in your editor, the way you'd watch a
 colleague type, and stop it at any point to ask what it's doing. Or have it
 walk you through how some code works, one stop at a time.
 
+## Quick start
+
+You need neovim 0.11+, python3, and [Claude Code](https://claude.com/claude-code)
+or [opencode](https://opencode.ai) v2.
+
+```sh
+git clone <this repo> ~/src/pairup && cd ~/src/pairup
+./install.sh               # see "Install" below for exactly what it changes
+opencode service restart   # opencode only; then restart Claude Code / opencode
+```
+
+Open neovim next to your agent (same terminal tab if you use herdr or tmux),
+then in the agent:
+
+- *"show me how X works in this repo"*: a guided tour in the editor; press
+  `<leader>pn` for the next stop;
+- after a design discussion, *"ok, let's implement this"*: press `<leader>pp`
+  in the editor to start watching it typed out.
+
+If nothing shows up in the editor, ask the agent to run `pairup doctor`.
+lazy.nvim users can also add `{ '<you>/pairup', build = './install.sh' }`.
+
 You design with Claude Code or opencode as usual. When you say *"ok, let's
 implement this"* (or *"show me how X works"*), your agent writes a brief of
 the conversation and starts the `pairup` subagent in the background. The
