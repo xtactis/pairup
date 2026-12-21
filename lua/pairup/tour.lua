@@ -37,7 +37,27 @@ local function current_node()
   return S.stops[i] and S.stops[i].node
 end
 
---- Re-apply the diagram highlights: current stop's box, boxes already visited.
+-- What each cell of the diagram is, for highlighting: box border / label / detail,
+-- edge line, arrowhead or edge label (nil for blank cells).
+local function cell_kinds(d)
+  local owner = {}
+  for id, b in pairs(d.boxes) do
+    for r = b.r, b.r + b.h - 1 do
+      owner[r] = owner[r] or {}
+      for c = b.c, b.c + b.w - 1 do
+        local border = r == b.r or r == b.r + b.h - 1 or c == b.c or c == b.c + b.w - 1
+        local part = border and 'border' or (b.dim_from and r > b.r + b.dim_from - 1) and 'detail' or 'label'
+        owner[r][c] = { id = id, part = part }
+      end
+    end
+  end
+  return owner
+end
+
+local BOX_HL = { border = 'PairupDiagramBorder', label = 'PairupDiagramLabel', detail = 'PairupDiagramDetail' }
+
+--- Re-apply the diagram highlights: parts of boxes and edges, the current stop's
+--- box (filled) and boxes already visited (coloured border).
 function M.highlight()
   if not S.diagram then return end
   local d, buf = S.diagram.render, M.diagram_buf()
@@ -45,16 +65,36 @@ function M.highlight()
   local seen = {}
   for _, st in ipairs(S.stops) do if st.node then seen[st.node] = true end end
   local cur = current_node()
-  for id, b in pairs(d.boxes) do
-    local hl = id == cur and 'PairupDiagramActive' or seen[id] and 'PairupDiagramSeen' or nil
-    for r = b.r, b.r + b.h - 1 do
-      local s, e = Dg.byte_range(d, r, b.c, b.w)
-      if hl and e > s then api.nvim_buf_set_extmark(buf, ns, r, s, { end_col = e, hl_group = hl, priority = 200 }) end
-      if b.dim_from and r > b.r + b.dim_from - 1 and r < b.r + b.h - 1 and not hl then
-        local s2, e2 = Dg.byte_range(d, r, b.c + 1, b.w - 2)
-        if e2 > s2 then api.nvim_buf_set_extmark(buf, ns, r, s2, { end_col = e2, hl_group = 'PairupTool' }) end
+  d.kinds = d.kinds or cell_kinds(d)
+  for r = 0, d.height - 1 do
+    local cells, owner = d.cells[r + 1], d.kinds[r] or {}
+    local line_len = #(d.lines[r + 1] or '')
+    -- runs of cells with the same highlight group
+    local col, run_hl, run_s = 0, nil, 0
+    local function flush(e)
+      if run_hl and e > run_s then
+        api.nvim_buf_set_extmark(buf, ns, r, run_s, { end_col = math.min(e, line_len), hl_group = run_hl, priority = 150 })
       end
     end
+    for c = 0, d.width - 1 do
+      local ch = cells[c + 1] or ' '
+      local o = owner[c]
+      local hl
+      if o then
+        if o.id == cur then hl = o.part == 'detail' and 'PairupDiagramActiveDetail' or 'PairupDiagramActive'
+        elseif seen[o.id] and o.part == 'border' then hl = 'PairupDiagramSeen'
+        else hl = BOX_HL[o.part] end
+      elseif ch == '▼' then hl = 'PairupDiagramArrow'
+      elseif ch:match('^[─│╭╮╰╯├┤┬┴┼]$') then hl = 'PairupDiagramEdge'
+      elseif ch ~= ' ' then hl = 'PairupDiagramEdgeLabel' end
+      if hl ~= run_hl then
+        flush(col)
+        run_hl, run_s = hl, col
+      end
+      col = col + #ch
+      if col >= line_len then break end
+    end
+    flush(col)
   end
   -- keep the current box in view
   local b = cur and d.boxes[cur]

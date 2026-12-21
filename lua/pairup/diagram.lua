@@ -9,7 +9,7 @@ local M = {}
 local U, D, L, R = 1, 2, 4, 8
 local GLYPH = {
   [0] = ' ', [1] = '│', [2] = '│', [3] = '│', [4] = '─', [8] = '─', [12] = '─',
-  [5] = '┘', [9] = '└', [6] = '┐', [10] = '┌', [7] = '┤', [11] = '├', [13] = '┴', [14] = '┬', [15] = '┼',
+  [5] = '╯', [9] = '╰', [6] = '╮', [10] = '╭', [7] = '┤', [11] = '├', [13] = '┴', [14] = '┬', [15] = '┼',
 }
 local GAP = 4      -- horizontal space between neighbours in a rank
 local MAXW = 26    -- wrap labels at this many cells
@@ -234,8 +234,8 @@ function M.render(spec)
     local top, left = band[n.rank], n.x
     n.top, n.bottom = top, top + n.h - 1
     boxes[n.id] = { r = top, c = left, w = n.w, h = n.h, dim_from = n.dim_from }
-    put(top, left, '┌'); put(top, left + n.w - 1, '┐')
-    put(n.bottom, left, '└'); put(n.bottom, left + n.w - 1, '┘')
+    put(top, left, '╭'); put(top, left + n.w - 1, '╮')
+    put(n.bottom, left, '╰'); put(n.bottom, left + n.w - 1, '╯')
     for c = left + 1, left + n.w - 2 do put(top, c, '─'); put(n.bottom, c, '─') end
     for i, l in ipairs(n.text) do
       local r = top + i
@@ -272,7 +272,7 @@ function M.render(spec)
     end
     if not s.to.dummy then
       put(c.arrow, x2, '▼')
-      if s.label and s.label ~= '' then labels[#labels + 1] = { r = c.arrow, c = x2 + 2, text = s.label } end
+      if s.label and s.label ~= '' then labels[#labels + 1] = { r = c.arrow, x = x2, text = s.label } end
     end
   end
   for _, e in ipairs(back) do
@@ -289,16 +289,24 @@ function M.render(spec)
     hline(bi, x2, e.col)
     vline(x2, bi, ci.arrow)
     put(ci.arrow, x2, '▼')
-    if e.label and e.label ~= '' then labels[#labels + 1] = { r = ci.arrow, c = x2 + 2, text = e.label } end
+    if e.label and e.label ~= '' then labels[#labels + 1] = { r = ci.arrow, x = x2, text = e.label } end
   end
   for r = 0, height - 1 do
     for c = 0, width - 1 do
       if not fixed[r][c] and mask[r][c] ~= 0 then cells[r][c] = GLYPH[mask[r][c]] end
     end
   end
+  -- an edge label goes right of its arrow, else left of it, else as much as fits on the right
+  local function free(r, c1, n)
+    for c = c1, c1 + n - 1 do
+      if c < 0 or c >= width or cells[r][c] ~= ' ' then return false end
+    end
+    return true
+  end
   for _, l in ipairs(labels) do
-    local c = l.c
-    for _, ch in ipairs(chars(l.text)) do
+    local cs = chars(l.text)
+    local c = free(l.r, l.x + 2, #cs) and l.x + 2 or free(l.r, l.x - 1 - #cs, #cs) and l.x - 1 - #cs or l.x + 2
+    for _, ch in ipairs(cs) do
       if c >= width or cells[l.r][c] ~= ' ' then break end
       cells[l.r][c] = ch
       c = c + 1

@@ -5,6 +5,8 @@ exports.Panel = void 0;
 const vscode = require("vscode");
 const core_1 = require("./core");
 const state_1 = require("./state");
+const diagramIds = new WeakMap();
+let nextDiagramId = 1;
 class Panel {
     p;
     view;
@@ -66,7 +68,9 @@ class Panel {
             chat: state_1.S.chat.map((c) => ({ who: c.who, html: c.html, text: c.text })),
             notes,
             diagram: state_1.S.diagram ? {
-                title: state_1.S.diagram.spec.title || '', cells: state_1.S.diagram.render.cells, boxes: state_1.S.diagram.render.boxes,
+                id: diagramIds.get(state_1.S.diagram.render) ?? (diagramIds.set(state_1.S.diagram.render, nextDiagramId), nextDiagramId++),
+                title: state_1.S.diagram.spec.title || '', width: state_1.S.diagram.render.width, height: state_1.S.diagram.render.height,
+                boxes: state_1.S.diagram.render.boxes, edges: state_1.S.diagram.render.edges,
                 current: st?.node || null, seen,
             } : null,
         };
@@ -123,11 +127,32 @@ const HTML = /* html */ `<!DOCTYPE html>
   .notes { border: 1px solid var(--vscode-panel-border); border-radius: 3px; padding: 4px 10px; }
   .notes code { font-family: var(--vscode-editor-font-family); }
   .loc { font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); }
-  pre.diagram { font-family: var(--vscode-editor-font-family); font-size: 11px; line-height: 1.25; overflow-x: auto; margin: 0; }
-  pre.diagram span.box { cursor: pointer; }
-  pre.diagram span.dim { color: var(--vscode-descriptionForeground); }
-  pre.diagram span.seen { background: var(--vscode-diffEditor-insertedTextBackground); }
-  pre.diagram span.cur { background: var(--vscode-editor-findMatchHighlightBackground); color: var(--vscode-editor-foreground); font-weight: 600; }
+  .dg { overflow-x: auto; }
+  .dg svg { display: block; max-width: 100%; height: auto; font-family: var(--vscode-font-family); }
+  .dg .node { cursor: pointer; }
+  .dg .node rect { fill: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
+    stroke: var(--vscode-widget-border, var(--vscode-contrastBorder, rgba(128,128,128,.45))); stroke-width: 1.2;
+    transition: fill .25s, stroke .25s; }
+  .dg .node:hover rect { stroke: var(--vscode-focusBorder); }
+  .dg .node text { fill: var(--vscode-foreground); font-size: 12px; font-weight: 600; transition: fill .25s; }
+  .dg .node text.detail { fill: var(--vscode-descriptionForeground); font-weight: 400; font-size: 10.5px;
+    font-family: var(--vscode-editor-font-family); }
+  .dg .node.seen rect { stroke: var(--vscode-testing-iconPassed, #3fb950); stroke-width: 1.6; }
+  .dg .node .tick { opacity: 0; transition: opacity .25s; }
+  .dg .node.seen .tick { opacity: 1; }
+  .dg .tick circle { fill: var(--vscode-testing-iconPassed, #3fb950); }
+  .dg .tick path { stroke: var(--vscode-sideBar-background, #fff); stroke-width: 1.6; fill: none; }
+  .dg .node.cur rect { fill: var(--vscode-button-background); stroke: var(--vscode-focusBorder); stroke-width: 2; }
+  .dg .node.cur text { fill: var(--vscode-button-foreground); }
+  .dg .node.cur text.detail { fill: var(--vscode-button-foreground); opacity: .8; }
+  .dg .edge { fill: none; stroke: var(--vscode-descriptionForeground); stroke-opacity: .55; stroke-width: 1.4;
+    transition: stroke .25s, stroke-opacity .25s; }
+  .dg .edge.back { stroke-dasharray: 4 3; }
+  .dg .edge.hot { stroke: var(--vscode-focusBorder); stroke-opacity: 1; stroke-width: 2; }
+  .dg marker path { fill: var(--vscode-descriptionForeground); }
+  .dg marker.hot path { fill: var(--vscode-focusBorder); }
+  .dg .elabel { fill: var(--vscode-descriptionForeground); font-size: 10.5px; font-style: italic;
+    paint-order: stroke; stroke: var(--vscode-sideBar-background, #1e1e1e); stroke-width: 4px; stroke-linejoin: round; }
   #chatlog { max-height: 30vh; overflow-y: auto; }
   .msg { margin: 6px 0; }
   .msg .who { font-size: 11px; font-weight: 600; }
@@ -139,8 +164,10 @@ const HTML = /* html */ `<!DOCTYPE html>
   .hint { font-size: 11px; color: var(--vscode-descriptionForeground); margin-top: 3px; }
 </style></head>
 <body>
-<div id="app"><p class="muted">No pairup session in this window. Ask your agent to start one, or attach a waiting one.</p>
+<div id="top"><p class="muted">No pairup session in this window. Ask your agent to start one, or attach a waiting one.</p>
 <div class="bar"><button data-cmd="attach">Attach a session…</button></div></div>
+<div id="diagram"></div>
+<div id="rest"></div>
 <script>
 const vscode = acquireVsCodeApi();
 let S = null;
@@ -171,46 +198,105 @@ window.addEventListener('message', (e) => {
   if (m.type === 'state') { S = m.state; render(); }
   if (m.type === 'focusChat') { const t = document.getElementById('input'); if (t) t.focus(); }
 });
-function diagram(d) {
-  const owner = [];
-  for (const [id, b] of Object.entries(d.boxes)) {
-    for (let r = b.r; r < b.r + b.h; r++) for (let c = b.c; c < b.c + b.w; c++) {
-      (owner[r] ||= [])[c] = { id, dim: b.dimFrom && r > b.r + b.dimFrom - 1 && r < b.r + b.h - 1 };
-    }
+const CW = 7.4, CH = 17; // pixels per layout cell
+const X = (c) => c * CW, Y = (r) => r * CH;
+// a polyline with rounded corners
+function roundedPath(pts, rad) {
+  let d = 'M' + X(pts[0][0]).toFixed(1) + ',' + Y(pts[0][1]).toFixed(1);
+  for (let i = 1; i < pts.length; i++) {
+    const [x, y] = [X(pts[i][0]), Y(pts[i][1])];
+    if (i === pts.length - 1) { d += ' L' + x.toFixed(1) + ',' + y.toFixed(1); break; }
+    const [px, py] = [X(pts[i - 1][0]), Y(pts[i - 1][1])], [nx, ny] = [X(pts[i + 1][0]), Y(pts[i + 1][1])];
+    const l1 = Math.hypot(x - px, y - py), l2 = Math.hypot(nx - x, ny - y);
+    const r = Math.min(rad, l1 / 2, l2 / 2);
+    if (!r) { d += ' L' + x.toFixed(1) + ',' + y.toFixed(1); continue; }
+    const ax = x - (x - px) / l1 * r, ay = y - (y - py) / l1 * r, bx = x + (nx - x) / l2 * r, by = y + (ny - y) / l2 * r;
+    d += ' L' + ax.toFixed(1) + ',' + ay.toFixed(1) + ' Q' + x.toFixed(1) + ',' + y.toFixed(1) + ' ' + bx.toFixed(1) + ',' + by.toFixed(1);
   }
-  const seen = new Set(d.seen);
-  const rows = d.cells.map((row, r) => {
-    let html = '', cur = null, buf = '';
-    const flush = () => {
-      if (!buf) return;
-      if (!cur) html += esc(buf);
-      else {
-        const cls = ['box', cur.id === d.current ? 'cur' : seen.has(cur.id) ? 'seen' : '', cur.dim ? 'dim' : ''].join(' ');
-        html += '<span class="' + cls + '" data-node="' + esc(cur.id) + '">' + esc(buf) + '</span>';
-      }
-      buf = '';
-    };
-    row.forEach((ch, c) => {
-      const o = owner[r] && owner[r][c];
-      const k = o ? o.id + (o.dim ? '/d' : '') : null;
-      const ck = cur ? cur.id + (cur.dim ? '/d' : '') : null;
-      if (k !== ck) { flush(); cur = o || null; }
-      buf += ch;
-    });
-    flush();
-    return html.replace(/\\s+$/, '');
+  return d;
+}
+let dgId = null;
+function buildDiagram(d) {
+  const W = X(d.width + 1), H = Y(d.height + 0.5);
+  let s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W.toFixed(0) + ' ' + H.toFixed(0) + '" width="' + W.toFixed(0) + '">'
+    + '<defs>'
+    + '<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z"/></marker>'
+    + '<marker id="ahh" class="hot" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z"/></marker>'
+    + '</defs>';
+  d.edges.forEach((e, i) => {
+    const pts = e.pts.map((p) => p.slice());
+    pts[pts.length - 1][1] -= 0.05; // stop at the box border
+    s += '<path class="edge' + (e.back ? ' back' : '') + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to)
+      + '" d="' + roundedPath(pts, 7) + '" marker-end="url(#ah)"/>';
   });
-  return '<h3>' + esc(d.title || 'diagram') + '</h3><pre class="diagram">' + rows.join('\\n') + '</pre>';
+  for (const [id, b] of Object.entries(d.boxes)) {
+    const x = X(b.c + 0.5), y = Y(b.r + 0.5), w = X(b.w - 1), h = Y(b.h - 1);
+    s += '<g class="node" data-node="' + esc(id) + '"><rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1)
+      + '" height="' + h.toFixed(1) + '" rx="7"/>';
+    b.lines.forEach((l, i) => {
+      const detail = b.dimFrom && i + 1 >= b.dimFrom;
+      s += '<text' + (detail ? ' class="detail"' : '') + ' x="' + (x + w / 2).toFixed(1) + '" y="' + Y(b.r + 1.5 + i).toFixed(1)
+        + '" text-anchor="middle" dominant-baseline="central">' + esc(l) + '</text>';
+    });
+    s += '<g class="tick" transform="translate(' + (x + w - 2).toFixed(1) + ',' + (y + 2).toFixed(1) + ')"><circle r="6"/>'
+      + '<path d="M-3,0 L-1,2.2 L3,-2.2"/></g></g>';
+  }
+  // edge labels beside the arrow into the target; avoid each other and the boxes
+  const placed = Object.values(d.boxes).map((b) => [X(b.c), Y(b.r), X(b.c + b.w), Y(b.r + b.h)]);
+  const hit = (r) => placed.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+  for (const e of d.edges) {
+    if (!e.label) continue;
+    const [lx, ly] = e.pts[e.pts.length - 1];
+    const w = e.label.length * 6.2 + 4, x0 = X(lx), y0 = Y(ly - 1.1);
+    let best = null;
+    for (const dy of [0, -CH * 0.9, CH * 0.9, -CH * 1.8]) {
+      for (const side of [1, -1]) {
+        const x = side > 0 ? x0 + 6 : x0 - 6 - w, y = y0 + dy;
+        const r = [x, y - 7, x + w, y + 7];
+        if (!hit(r)) { best = [x, y, r]; break; }
+      }
+      if (best) break;
+    }
+    if (!best) best = [x0 + 6, y0, [x0 + 6, y0 - 7, x0 + 6 + w, y0 + 7]];
+    placed.push(best[2]);
+    s += '<text class="elabel" x="' + best[0].toFixed(1) + '" y="' + best[1].toFixed(1) + '" dominant-baseline="central">' + esc(e.label) + '</text>';
+  }
+  return s + '</svg>';
+}
+// current stop / visited boxes / edges at the current box: classes only, so it animates
+function markDiagram(d) {
+  const seen = new Set(d.seen);
+  document.querySelectorAll('.dg .node').forEach((g) => {
+    g.classList.toggle('cur', g.dataset.node === d.current);
+    g.classList.toggle('seen', seen.has(g.dataset.node) && g.dataset.node !== d.current);
+  });
+  document.querySelectorAll('.dg .edge').forEach((p) => {
+    const hot = d.current && (p.dataset.from === d.current || p.dataset.to === d.current);
+    p.classList.toggle('hot', !!hot);
+    p.setAttribute('marker-end', hot ? 'url(#ahh)' : 'url(#ah)');
+  });
+}
+function updateDiagram() {
+  const box = document.getElementById('diagram');
+  const d = S && S.diagram;
+  if (!d) { box.innerHTML = ''; dgId = null; return; }
+  if (dgId !== d.id || !box.querySelector('svg')) {
+    box.innerHTML = '<h3>' + esc(d.title || 'diagram') + '</h3><div class="dg">' + buildDiagram(d) + '</div>';
+    dgId = d.id;
+  }
+  markDiagram(d);
 }
 function render() {
-  const app = document.getElementById('app');
+  const top = document.getElementById('top'), rest = document.getElementById('rest');
   const draft = document.getElementById('input')?.value || '';
   const hadFocus = document.activeElement && document.activeElement.id === 'input';
   const logEl = document.getElementById('log');
   const atBottom = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
   if (!S || !S.session) {
-    app.innerHTML = '<p class="muted">No pairup session in this window. Ask your agent to start one, or attach a waiting one.</p>'
+    top.innerHTML = '<p class="muted">No pairup session in this window. Ask your agent to start one, or attach a waiting one.</p>'
       + '<div class="bar"><button data-cmd="attach">Attach a session…</button></div>';
+    rest.innerHTML = '';
+    updateDiagram();
     return;
   }
   const tour = S.mode === 'tour';
@@ -224,7 +310,9 @@ function render() {
     h += '<h3>Stop ' + n.n + '/' + n.of + '</h3><div class="notes"><b>' + esc(n.title) + '</b><div class="loc">' + esc(n.loc) + '</div>'
       + n.html + (n.hint ? '<div class="hint">' + esc(n.hint) + '</div>' : '') + '</div>';
   }
-  if (S.diagram) h += diagram(S.diagram);
+  top.innerHTML = h;
+  updateDiagram();
+  h = '';
   if (S.plan.length) {
     const done = S.plan.filter((i) => i.status === 'done').length;
     const icon = { pending: '○', active: '▶', done: '✔', dropped: '✗' };
@@ -249,7 +337,7 @@ function render() {
   h += '</div><textarea id="input" placeholder="Message the agent (Enter to send, Shift+Enter for a new line)"></textarea>'
     + '<div class="bar"><button class="primary" onclick="send()">Send</button><button data-cmd="continue">Continue</button></div>'
     + '<div class="hint">Keys here: space play/pause · n/N next/back · a ask · s skip · f faster · i mode · b brief</div>';
-  app.innerHTML = h;
+  rest.innerHTML = h;
   const t = document.getElementById('input');
   t.value = draft;
   if (hadFocus) t.focus();

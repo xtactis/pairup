@@ -29,8 +29,15 @@ local function hl_defaults()
   set('PairupTitle', 'Title')
   set('PairupUser', 'String')
   set('PairupKey', 'Special')
-  set('PairupDiagramActive', 'IncSearch')
-  set('PairupDiagramSeen', 'DiffChange')
+  set('PairupDiagramActive', 'PmenuSel')       -- the current stop's box, filled
+  set('PairupDiagramActiveDetail', 'PmenuSel')
+  set('PairupDiagramSeen', 'DiagnosticOk')      -- border of boxes already visited
+  set('PairupDiagramBorder', 'Identifier')
+  set('PairupDiagramDetail', 'Comment')
+  set('PairupDiagramEdge', 'Comment')
+  set('PairupDiagramArrow', 'Special')
+  set('PairupDiagramEdgeLabel', 'Comment')
+  vim.api.nvim_set_hl(0, 'PairupDiagramLabel', { bold = true, default = true })
 end
 
 -- The gate ---------------------------------------------------------------------

@@ -59,8 +59,12 @@ Ask *"show me how X works"* (or *"walk me through X, I want to change Y"*) and
 the `pairup-tour` skill starts the subagent in **tour mode**. It explores
 quietly, then:
 
-- draws a **diagram** of the moving parts in a side window. The box for the
-  stop you're on is highlighted, and boxes you've already seen are marked;
+- draws a **diagram** of the moving parts in a side window, laid out
+  automatically: in neovim with rounded box-drawing characters (the stop you're
+  on is filled in, visited boxes get a green border), in VS Code as an SVG
+  drawing in the side panel (the current box and its arrows are highlighted,
+  visited boxes get a ✓). Click a box, or `<CR>` on it in neovim, to go to its
+  stop;
 - lists the **outline** of the tour;
 - takes you to one **stop** at a time: the file, with the important lines
   highlighted and an explanation beside them.
@@ -68,7 +72,11 @@ quietly, then:
 Nothing moves on until you press **next** (`<leader>pn`, or `n` in the
 panels). `<leader>pN` steps back locally, `<CR>` on a diagram box jumps to its
 stop, and `<leader>pa` asks a question. Tours are read-only. `<leader>pi`
-switches the session between tour and implement mode.
+switches the session between tour and implement mode. In neovim the diagram's
+colours are highlight groups you can override: `PairupDiagramBorder`,
+`PairupDiagramLabel`, `PairupDiagramDetail`, `PairupDiagramEdge`,
+`PairupDiagramArrow`, `PairupDiagramEdgeLabel`, `PairupDiagramActive` and
+`PairupDiagramSeen`.
 
 When the subagent is finished it calls `done` and waits: ask a follow-up,
 switch modes, or end the session with `<leader>px`.

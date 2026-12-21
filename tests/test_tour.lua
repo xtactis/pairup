@@ -53,7 +53,7 @@ ok(text:find('retry', 1, true) ~= nil, 'back edge label drawn')
 ok(select(2, text:gsub('▼', '')) >= 4, 'an arrow into every target')
 for _, b in pairs(d.boxes) do
   local s = Dg.byte_range(d, b.r, b.c, 1)
-  ok(d.lines[b.r + 1]:sub(s + 1, s + 3) == '┌', 'box corner where expected')
+  ok(d.lines[b.r + 1]:sub(s + 1, s + 3) == '╭', 'box corner where expected')
 end
 ok(Dg.node_at(d, d.boxes.b.r + 1, Dg.byte_range(d, d.boxes.b.r + 1, d.boxes.b.c + 2, 1)) == 'b', 'node_at finds box')
 ok(not Dg.render({ nodes = { { id = 'x' } }, edges = { { from = 'x', to = 'y' } } }), 'unknown node is an error')

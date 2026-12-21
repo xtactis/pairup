@@ -5,7 +5,7 @@
 const U = 1, D = 2, L = 4, R = 8;
 const GLYPH: Record<number, string> = {
   0: ' ', 1: '│', 2: '│', 3: '│', 4: '─', 8: '─', 12: '─',
-  5: '┘', 9: '└', 6: '┐', 10: '┌', 7: '┤', 11: '├', 13: '┴', 14: '┬', 15: '┼',
+  5: '╯', 9: '╰', 6: '╮', 10: '╭', 7: '┤', 11: '├', 13: '┴', 14: '┬', 15: '┼',
 };
 const GAP = 4, MAXW = 26;
 
@@ -14,8 +14,10 @@ export interface Spec {
   nodes?: { id: string; label?: string; detail?: string }[];
   edges?: { from: string; to: string; label?: string }[];
 }
-export interface Box { r: number; c: number; w: number; h: number; dimFrom?: number }
-export interface Rendered { cells: string[][]; boxes: Record<string, Box>; width: number; height: number }
+export interface Box { r: number; c: number; w: number; h: number; dimFrom?: number; lines: string[] }
+/** An edge as a polyline through cell centres (x = column + .5, y = row + .5), ending at the target's top. */
+export interface Edge { from: string; to: string; pts: [number, number][]; label?: string; back: boolean }
+export interface Rendered { cells: string[][]; boxes: Record<string, Box>; edges: Edge[]; width: number; height: number }
 
 const chars = (s: string) => Array.from(s);
 const len = (s: string) => Array.from(s).length;
@@ -39,7 +41,7 @@ interface N {
   out: N[]; inn: N[]; rank: number; text: string[]; dimFrom?: number;
   w: number; h: number; x: number; pos: number; key: number; top: number; bottom: number;
 }
-interface E { from: N; to: N; label?: string; back?: boolean; col?: number; busOut?: number; busIn?: number }
+interface E { from: N; to: N; label?: string; back?: boolean; col?: number; busOut?: number; busIn?: number; chain?: Seg[] }
 interface Seg { from: N; to: N; label?: string; bus?: number }
 
 export function render(spec: Spec): Rendered | string {
@@ -96,14 +98,18 @@ export function render(spec: Spec): Rendered | string {
   const segs: Seg[] = [];
   for (const e of edges) {
     if (e.back) continue;
+    const chain: Seg[] = [];
+    e.chain = chain;
     let prev = e.from;
     for (let r = e.from.rank + 1; r <= e.to.rank - 1; r++) {
       const d = { dummy: true, rank: r, w: 1, h: 0, out: [], inn: [], text: [] } as unknown as N;
       ranks[r].push(d);
-      segs.push({ from: prev, to: d });
+      chain.push({ from: prev, to: d });
+      segs.push(chain[chain.length - 1]);
       prev = d;
     }
-    segs.push({ from: prev, to: e.to, label: e.label });
+    chain.push({ from: prev, to: e.to, label: e.label });
+    segs.push(chain[chain.length - 1]);
   }
   for (const s of segs) { s.from.out.push(s.to); s.to.inn.push(s.from); }
 
@@ -198,9 +204,9 @@ export function render(spec: Spec): Rendered | string {
   for (const n of nodes) {
     const top = band[n.rank], left = n.x;
     n.top = top; n.bottom = top + n.h - 1;
-    boxes[n.id] = { r: top, c: left, w: n.w, h: n.h, dimFrom: n.dimFrom };
-    put(top, left, '┌'); put(top, left + n.w - 1, '┐');
-    put(n.bottom, left, '└'); put(n.bottom, left + n.w - 1, '┘');
+    boxes[n.id] = { r: top, c: left, w: n.w, h: n.h, dimFrom: n.dimFrom, lines: n.text };
+    put(top, left, '╭'); put(top, left + n.w - 1, '╮');
+    put(n.bottom, left, '╰'); put(n.bottom, left + n.w - 1, '╯');
     for (let c = left + 1; c <= left + n.w - 2; c++) { put(top, c, '─'); put(n.bottom, c, '─'); }
     n.text.forEach((l, i) => {
       const r = top + i + 1;
@@ -210,7 +216,7 @@ export function render(spec: Spec): Rendered | string {
     });
   }
   for (let k = 0; k < nranks; k++) for (const n of ranks[k]) if (n.dummy) vline(n.x, band[k], band[k] + rankH[k] - 1);
-  const labels: { r: number; c: number; text: string }[] = [];
+  const labels: { r: number; x: number; text: string }[] = [];
   const exitRow = (n: N) => n.dummy ? band[n.rank] + rankH[n.rank] - 1 : n.bottom;
   for (const s of segs) {
     const c = chan[s.from.rank];
@@ -224,7 +230,7 @@ export function render(spec: Spec): Rendered | string {
     } else vline(x1, r0, target);
     if (!s.to.dummy) {
       put(c.arrow, x2, '▼');
-      if (s.label) labels.push({ r: c.arrow, c: x2 + 2, text: s.label });
+      if (s.label) labels.push({ r: c.arrow, x: x2, text: s.label });
     }
   }
   for (const e of back) {
@@ -237,17 +243,47 @@ export function render(spec: Spec): Rendered | string {
     vline(x1, e.from.bottom + 1, bo); hline(bo, x1, e.col!); vline(e.col!, bi, bo);
     hline(bi, x2, e.col!); vline(x2, bi, ci.arrow);
     put(ci.arrow, x2, '▼');
-    if (e.label) labels.push({ r: ci.arrow, c: x2 + 2, text: e.label });
+    if (e.label) labels.push({ r: ci.arrow, x: x2, text: e.label });
   }
   for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
     if (!fixed[r][c] && mask[r][c] !== 0) cells[r][c] = GLYPH[mask[r][c]];
   }
+  // an edge label goes right of its arrow, else left of it, else as much as fits on the right
+  const free = (r: number, c1: number, n: number) => {
+    for (let c = c1; c < c1 + n; c++) if (c < 0 || c >= width || cells[r][c] !== ' ') return false;
+    return true;
+  };
   for (const l of labels) {
-    let c = l.c;
-    for (const ch of chars(l.text)) {
+    const cs = chars(l.text);
+    let c = free(l.r, l.x + 2, cs.length) ? l.x + 2 : free(l.r, l.x - 1 - cs.length, cs.length) ? l.x - 1 - cs.length : l.x + 2;
+    for (const ch of cs) {
       if (c >= width || cells[l.r][c] !== ' ') break;
       cells[l.r][c++] = ch;
     }
   }
-  return { cells, boxes, width, height };
+  // the same routes as polylines, for drawing (VS Code renders them as SVG)
+  const geo: Edge[] = [];
+  const m = (x: number, y: number): [number, number] => [x + 0.5, y + 0.5];
+  for (const e of edges) {
+    if (e.back) continue;
+    const pts: [number, number][] = [m(cx(e.from), e.from.bottom)];
+    for (const s of e.chain!) {
+      const c = chan[s.from.rank];
+      if (s.bus) { const br = c.bus0 + s.bus; pts.push(m(cx(s.from), br), m(cx(s.to), br)); }
+      pts.push(s.to.dummy ? m(cx(s.to), band[s.to.rank] + rankH[s.to.rank] - 1) : m(cx(s.to), s.to.top));
+    }
+    geo.push({ from: e.from.id, to: e.to.id, pts, label: e.label, back: false });
+  }
+  for (const e of back) {
+    const co = chan[e.from.rank], ci = chan[e.to.rank - 1];
+    let x1 = cx(e.from), x2 = cx(e.to);
+    if (x1 + 1 < e.from.x + e.from.w - 1) x1++;
+    if (e.to.inn.length > 0 && x2 + 1 < e.to.x + e.to.w - 1) x2++;
+    const bo = co.bus0 + e.busOut!, bi = ci.bus0 + e.busIn!;
+    geo.push({
+      from: e.from.id, to: e.to.id, label: e.label, back: true,
+      pts: [m(x1, e.from.bottom), m(x1, bo), m(e.col!, bo), m(e.col!, bi), m(x2, bi), m(x2, e.to.top)],
+    });
+  }
+  return { cells, boxes, edges: geo, width, height };
 }

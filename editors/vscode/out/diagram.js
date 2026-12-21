@@ -7,7 +7,7 @@ exports.render = render;
 const U = 1, D = 2, L = 4, R = 8;
 const GLYPH = {
     0: ' ', 1: '│', 2: '│', 3: '│', 4: '─', 8: '─', 12: '─',
-    5: '┘', 9: '└', 6: '┐', 10: '┌', 7: '┤', 11: '├', 13: '┴', 14: '┬', 15: '┼',
+    5: '╯', 9: '╰', 6: '╮', 10: '╭', 7: '┤', 11: '├', 13: '┴', 14: '┬', 15: '┼',
 };
 const GAP = 4, MAXW = 26;
 const chars = (s) => Array.from(s);
@@ -101,14 +101,18 @@ function render(spec) {
     for (const e of edges) {
         if (e.back)
             continue;
+        const chain = [];
+        e.chain = chain;
         let prev = e.from;
         for (let r = e.from.rank + 1; r <= e.to.rank - 1; r++) {
             const d = { dummy: true, rank: r, w: 1, h: 0, out: [], inn: [], text: [] };
             ranks[r].push(d);
-            segs.push({ from: prev, to: d });
+            chain.push({ from: prev, to: d });
+            segs.push(chain[chain.length - 1]);
             prev = d;
         }
-        segs.push({ from: prev, to: e.to, label: e.label });
+        chain.push({ from: prev, to: e.to, label: e.label });
+        segs.push(chain[chain.length - 1]);
     }
     for (const s of segs) {
         s.from.out.push(s.to);
@@ -246,11 +250,11 @@ function render(spec) {
         const top = band[n.rank], left = n.x;
         n.top = top;
         n.bottom = top + n.h - 1;
-        boxes[n.id] = { r: top, c: left, w: n.w, h: n.h, dimFrom: n.dimFrom };
-        put(top, left, '┌');
-        put(top, left + n.w - 1, '┐');
-        put(n.bottom, left, '└');
-        put(n.bottom, left + n.w - 1, '┘');
+        boxes[n.id] = { r: top, c: left, w: n.w, h: n.h, dimFrom: n.dimFrom, lines: n.text };
+        put(top, left, '╭');
+        put(top, left + n.w - 1, '╮');
+        put(n.bottom, left, '╰');
+        put(n.bottom, left + n.w - 1, '╯');
         for (let c = left + 1; c <= left + n.w - 2; c++) {
             put(top, c, '─');
             put(n.bottom, c, '─');
@@ -288,7 +292,7 @@ function render(spec) {
         if (!s.to.dummy) {
             put(c.arrow, x2, '▼');
             if (s.label)
-                labels.push({ r: c.arrow, c: x2 + 2, text: s.label });
+                labels.push({ r: c.arrow, x: x2, text: s.label });
         }
     }
     for (const e of back) {
@@ -307,20 +311,58 @@ function render(spec) {
         vline(x2, bi, ci.arrow);
         put(ci.arrow, x2, '▼');
         if (e.label)
-            labels.push({ r: ci.arrow, c: x2 + 2, text: e.label });
+            labels.push({ r: ci.arrow, x: x2, text: e.label });
     }
     for (let r = 0; r < height; r++)
         for (let c = 0; c < width; c++) {
             if (!fixed[r][c] && mask[r][c] !== 0)
                 cells[r][c] = GLYPH[mask[r][c]];
         }
+    // an edge label goes right of its arrow, else left of it, else as much as fits on the right
+    const free = (r, c1, n) => {
+        for (let c = c1; c < c1 + n; c++)
+            if (c < 0 || c >= width || cells[r][c] !== ' ')
+                return false;
+        return true;
+    };
     for (const l of labels) {
-        let c = l.c;
-        for (const ch of chars(l.text)) {
+        const cs = chars(l.text);
+        let c = free(l.r, l.x + 2, cs.length) ? l.x + 2 : free(l.r, l.x - 1 - cs.length, cs.length) ? l.x - 1 - cs.length : l.x + 2;
+        for (const ch of cs) {
             if (c >= width || cells[l.r][c] !== ' ')
                 break;
             cells[l.r][c++] = ch;
         }
     }
-    return { cells, boxes, width, height };
+    // the same routes as polylines, for drawing (VS Code renders them as SVG)
+    const geo = [];
+    const m = (x, y) => [x + 0.5, y + 0.5];
+    for (const e of edges) {
+        if (e.back)
+            continue;
+        const pts = [m(cx(e.from), e.from.bottom)];
+        for (const s of e.chain) {
+            const c = chan[s.from.rank];
+            if (s.bus) {
+                const br = c.bus0 + s.bus;
+                pts.push(m(cx(s.from), br), m(cx(s.to), br));
+            }
+            pts.push(s.to.dummy ? m(cx(s.to), band[s.to.rank] + rankH[s.to.rank] - 1) : m(cx(s.to), s.to.top));
+        }
+        geo.push({ from: e.from.id, to: e.to.id, pts, label: e.label, back: false });
+    }
+    for (const e of back) {
+        const co = chan[e.from.rank], ci = chan[e.to.rank - 1];
+        let x1 = cx(e.from), x2 = cx(e.to);
+        if (x1 + 1 < e.from.x + e.from.w - 1)
+            x1++;
+        if (e.to.inn.length > 0 && x2 + 1 < e.to.x + e.to.w - 1)
+            x2++;
+        const bo = co.bus0 + e.busOut, bi = ci.bus0 + e.busIn;
+        geo.push({
+            from: e.from.id, to: e.to.id, label: e.label, back: true,
+            pts: [m(x1, e.from.bottom), m(x1, bo), m(e.col, bo), m(e.col, bi), m(x2, bi), m(x2, e.to.top)],
+        });
+    }
+    return { cells, boxes, edges: geo, width, height };
 }
