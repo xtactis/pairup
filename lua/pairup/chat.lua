@@ -7,6 +7,20 @@ local ns = api.nvim_create_namespace('pairup_chat')
 local log_win, input_win, input_buf
 M.on_send = function(_) end
 M.on_continue = function() end
+M.on_detach = function() end
+local attached -- label of the code selection that goes with the next message
+
+local function input_title()
+  return attached and (' message · 📎 ' .. attached .. ' ') or ' message '
+end
+
+--- Show (or clear, with nil) what is attached to the next message.
+function M.set_attachment(label)
+  attached = label
+  if input_win and api.nvim_win_is_valid(input_win) then
+    api.nvim_win_set_config(input_win, { title = input_title(), title_pos = 'left' })
+  end
+end
 
 local function log_buf()
   local name = 'pairup://chat'
@@ -82,8 +96,8 @@ function M.open()
   vim.bo[input_buf].filetype = 'markdown'
   input_win = api.nvim_open_win(input_buf, true, {
     relative = 'editor', row = row + h - ih, col = col, width = w, height = ih,
-    border = 'rounded', title = ' message ', title_pos = 'left',
-    footer = ' <CR> send (normal) · <C-s> send · <C-c> continue agent · q close, stay paused ',
+    border = 'rounded', title = input_title(), title_pos = 'left',
+    footer = ' <CR> send (normal) · <C-s> send · <C-c> continue agent · <C-x> drop attachment · q close, stay paused ',
     footer_pos = 'right', style = 'minimal',
   })
   vim.wo[input_win].wrap = true
@@ -91,6 +105,7 @@ function M.open()
   vim.keymap.set('n', '<CR>', send, o)
   vim.keymap.set({ 'n', 'i' }, '<C-s>', function() vim.cmd('stopinsert'); send() end, o)
   vim.keymap.set({ 'n', 'i' }, '<C-c>', function() vim.cmd('stopinsert'); M.on_continue() end, o)
+  vim.keymap.set({ 'n', 'i' }, '<C-x>', function() M.on_detach() end, o)
   vim.keymap.set('n', 'q', M.close, o)
   vim.keymap.set('n', '<Esc>', M.close, o)
   local lo = { buffer = lb, nowait = true, silent = true }

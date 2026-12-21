@@ -23,6 +23,8 @@ local M = {
   waiting = false,      -- an edit/write/show/say/done call is in progress
   wait_queue = {},      -- such calls issued in parallel, waiting their turn
   answering = false,    -- the user asked something; while paused, the agent may still look things up
+  attachment = nil,     -- code selected in the editor, to go with the next chat message
+  quiet = false,        -- no tool call for a long while although the agent should be working
 
   carry_note = nil,     -- note to deliver at the next tool boundary
   plan = {},            -- { {id=, title=, files={}, status=} }
@@ -39,7 +41,7 @@ function M.reset()
   M.session, M.title, M.brief, M.updates = nil, '', '', {}
   M.started, M.playing, M.links, M.disconnected, M.finished, M.ended = false, false, 0, false, false, false
   M.held, M.inbox, M.inbox_raw, M.chatting, M.chat_waiter, M.answering = {}, nil, false, false, nil, false
-  M.waiting, M.wait_queue = false, {}
+  M.waiting, M.wait_queue, M.quiet, M.attachment = false, {}, false, nil
   M.plan, M.trail, M.touched, M.carry_note, M.mult = {}, {}, {}, nil, 1
   M.stops, M.stop_view, M.show_waiter, M.diagram = {}, nil, nil, nil
   M.mode = 'implement'

@@ -17,7 +17,8 @@ cmd('Pairup', function(o) p().claim(o.args) end, { nargs = '?', desc = 'Attach a
 cmd('PairupPlay', function() p().play() end, {})
 cmd('PairupPause', function() p().pause() end, {})
 cmd('PairupToggle', function() p().toggle() end, {})
-cmd('PairupAsk', function() p().ask() end, { desc = 'Pause and chat with the agent' })
+cmd('PairupAsk', function(o) if o.range > 0 then p().ask_range(o.line1, o.line2) else p().ask() end end,
+  { range = true, desc = 'Pause and chat with the agent; a range attaches those lines' })
 cmd('PairupContinue', function() p().continue() end, {})
 cmd('PairupSkip', function() p().skip() end, { desc = 'Type the current edit instantly' })
 cmd('PairupFaster', function() p().faster() end, { desc = 'Double the typing speed' })

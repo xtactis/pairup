@@ -68,8 +68,9 @@ def new_editor_info(before, timeout=60):
     raise SystemExit("editor did not register")
 
 
-def start_editor(name, cwd, kind=EDITOR, tab=None):
+def start_editor(name, cwd, kind=EDITOR, tab=None, env_extra=None):
     env = dict(base_env)
+    env.update(env_extra or {})
     if tab:
         env["HERDR_TAB_ID"] = tab
     os.makedirs(sockdir, exist_ok=True)
@@ -251,6 +252,19 @@ try:
     txt, _ = m.text(rid)
     ok(txt and "salute" in txt, "say returns the reply: %s" % txt)
 
+    # select code in the editor and ask: the agent gets path, lines, code and the question
+    rid = m.call_async("say", {"session": sid, "message": "any questions?"})
+    time.sleep(0.5)
+    r = ctl(A, "askSelection", {"path": "src/app.py", "start": 1, "end": 2})
+    st = state(A)
+    ok(st["attachment"] == {"rel": "src/app.py", "s": 1, "e": 2}, "selection attached to the chat: %s" % st["attachment"])
+    ctl(A, "message", "why is this here?")
+    txt, _ = m.text(rid)
+    ok(txt and "src/app.py, lines 1-2" in txt and "def main" in txt and "return 2" in txt and "```" in txt
+       and "why is this here?" in txt, "selection and question reach the agent: %s" % txt)
+    ok(state(A)["attachment"] is None, "attachment used up")
+    ok(any("src/app.py:1-2" in l for l in state(A)["log"]), "the chat/log shows what was attached")
+
     # interrupting an edit while it's typed rolls it back; the edit then replays what was seen
     ctl(A, "play")
     ctl(A, "wpm", 60)
@@ -309,6 +323,11 @@ try:
     ok(txt and "pressed next" in txt, "next answers show: %s" % txt)
     ctl(B, "end")
 
+    # no session in this editor: a clear notice instead of an attachment
+    r = ctl(B, "askSelection", {"path": "src/app.py", "start": 1, "end": 1, "text": "hello?"})
+    ok(r.get("ok") is False and "no pairup session" in (r.get("notice") or ""), "no session: notice: %s" % r)
+    ok(state(B)["attachment"] is None, "nothing attached without a session")
+
     # nothing tells which editor: the user picks with :Pairup <id> / "pairup: Attach"
     txt, err = m.call("start", {"brief": "Explain main.", "mode": "tour"})
     sid2 = txt.split("`")[1]
@@ -321,6 +340,56 @@ try:
     ok(txt and not err and "main" in txt, "claimed editor serves the session: %s" % txt)
     ok(state(B)["session"] == sid2, "B has the session")
     ctl(B, "end")
+
+    # telling the user it is their turn, and noticing a quiet agent (short thresholds via env)
+    D = start_editor("d", project, env_extra={"PAIRUP_NOTIFY_AFTER": "0.5", "PAIRUP_QUIET_MINUTES": "0.05"})
+    procs_d = procs[-1]
+    m_d = Mcp({"PAIRUP_EDITOR": D["socket"]})
+    txt, err = m_d.call("start", {"brief": "Explain main.", "mode": "tour"})
+    sid_d = txt.split("`")[1]
+    ok(state(D)["notifications"]["count"] == 0, "no notification before anything waits")
+    rid = m_d.call_async("show", {"session": sid_d, "path": "src/app.py", "start_line": 1, "end_line": 2,
+                                  "explanation": "The entry point.", "title": "entry"})
+    ok(wait_for(lambda: "YOUR TURN" in state(D)["status"]), "stop waits")
+    ok(state(D)["notifications"]["count"] == 0, "a stop does not notify at once")
+    ok(wait_for(lambda: state(D)["notifications"]["count"] == 1, 5), "an idle stop notifies: %s" % state(D)["notifications"])
+    n1 = state(D)["notifications"]["sent"][0]
+    ok(n1["kind"] == "stop" and "entry" in n1["text"], "stop notification text: %s" % n1)
+    ctl(D, "next")
+    m_d.text(rid)
+    # pressing next quickly: no notification for that stop
+    rid = m_d.call_async("show", {"session": sid_d, "path": "src/app.py", "start_line": 1, "end_line": 1, "explanation": "Again."})
+    ok(wait_for(lambda: "YOUR TURN" in state(D)["status"]), "second stop waits")
+    ctl(D, "next")
+    m_d.text(rid)
+    time.sleep(1.0)
+    ok(state(D)["notifications"]["count"] == 1, "answered in time: no notification (%s)" % state(D)["notifications"]["count"])
+    # the agent goes quiet: it should be working, but no call arrives
+    ok(wait_for(lambda: state(D)["quiet"], 10), "a quiet agent is flagged: %s" % state(D)["status"])
+    ok("QUIET" in state(D)["status"], "status line says so: %s" % state(D)["status"])
+    ok(any("quiet" in l for l in state(D)["log"]), "activity log says so")
+    ok(wait_for(lambda: state(D)["notifications"]["count"] == 2, 3) and state(D)["notifications"]["sent"][-1]["kind"] == "quiet",
+       "quiet notifies: %s" % state(D)["notifications"])
+    time.sleep(1.5)
+    ok(state(D)["notifications"]["count"] == 2, "quiet notifies once")
+    m_d.call("narrate", {"session": sid_d, "text": "still here"})
+    ok(not state(D)["quiet"], "the next call resets it")
+    # asking and finishing notify at once
+    rid = m_d.call_async("say", {"session": sid_d, "message": "which one?"})
+    ok(wait_for(lambda: state(D)["notifications"]["count"] == 3, 3), "say notifies at once")
+    ok(state(D)["notifications"]["sent"][-1]["kind"] == "say" and "which one?" in state(D)["notifications"]["sent"][-1]["text"], "say text")
+    time.sleep(1.5)
+    ok(not state(D)["quiet"], "a question waiting for the user is not quiet")
+    ctl(D, "message", "this one")
+    m_d.text(rid)
+    rid = m_d.call_async("done", {"session": sid_d, "summary": "That was it."})
+    ok(wait_for(lambda: state(D)["notifications"]["count"] == 4, 3) and state(D)["notifications"]["sent"][-1]["kind"] == "done",
+       "done notifies at once: %s" % state(D)["notifications"])
+    ctl(D, "end")
+    m_d.text(rid)
+    m_d.close()
+    os.killpg(procs_d.pid, signal.SIGKILL)
+    procs.remove(procs_d)
 
     # same terminal tab wins (neovim in herdr)
     C = start_editor("c", tmp, kind="nvim", tab="w9:tT")

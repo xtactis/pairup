@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NOT_RUN = exports.ASKED = exports.NEXT = exports.ended = exports.contTour = exports.cont = exports.relayed = exports.editInterrupted = exports.interrupted = exports.tool = void 0;
 exports.switchMode = switchMode;
+exports.selection = selection;
 // Messages the editor sends the agent at runtime (same wording as lua/pairup/prompt.lua).
 const tool = (name) => 'the pairup `' + name + '` tool';
 exports.tool = tool;
@@ -25,6 +26,14 @@ exports.editInterrupted = editInterrupted;
 const relayed = (msg) => "Message from the main conversation (the user's design session):\n\n" + msg
     + `\n\nTake it into account now: adjust what you are doing, re-plan with ${(0, exports.tool)('plan')} if the plan no longer fits, and narrate what changes.`;
 exports.relayed = relayed;
+/** The user selected code in the editor and says something about it. */
+function selection(sel, text) {
+    let fence = '```';
+    while (sel.text.includes(fence))
+        fence += '`';
+    return 'The user selected this code in their editor and says something about it.\n\n'
+        + `File: ${sel.rel}, lines ${sel.s}-${sel.e}\n${fence}${sel.lang}\n${sel.text}\n${fence}\n\nTheir message:\n\n${text}`;
+}
 exports.cont = 'The user says: continue. Resume the work where you left off (re-issue any call that was rejected if it is still appropriate).';
 exports.contTour = 'The user says: continue. Resume the tour: show the next stop (or re-show the stop you were on if your answer took the screen elsewhere).';
 exports.ended = 'The user ended this pairup session (the normal way a session finishes). Stop now: do not '

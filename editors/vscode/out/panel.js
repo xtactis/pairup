@@ -67,6 +67,8 @@ class Panel {
             log: state_1.S.log.slice(-200),
             chat: state_1.S.chat.map((c) => ({ who: c.who, html: c.html, text: c.text })),
             notes,
+            attachment: state_1.S.attachment ? { label: `${state_1.S.attachment.rel}:${state_1.S.attachment.s}-${state_1.S.attachment.e}`, lines: state_1.S.attachment.text.split('\n').length,
+                preview: state_1.S.attachment.text.split('\n').slice(0, 6).join('\n') } : null,
             diagram: state_1.S.diagram ? {
                 id: diagramIds.get(state_1.S.diagram.render) ?? (diagramIds.set(state_1.S.diagram.render, nextDiagramId), nextDiagramId++),
                 title: state_1.S.diagram.spec.title || '', width: state_1.S.diagram.render.width, height: state_1.S.diagram.render.height,
@@ -88,9 +90,10 @@ class Panel {
             return p.selectNode(String(m.id));
         if (m.type === 'cmd') {
             const cmds = {
-                toggle: () => p.toggle(), ask: () => p.ask(), continue: () => p.continue(), next: () => p.next(),
+                toggle: () => p.toggle(), ask: () => p.ask(false), continue: () => p.continue(), next: () => p.next(),
                 prev: () => p.prev(), skip: () => p.skip(), faster: () => p.faster(), normal: () => p.normalSpeed(),
                 mode: () => p.switchMode(), brief: () => p.brief(), end: () => p.endSession(), attach: () => p.claim(),
+                detach: () => p.detach(),
                 decisions: () => p.decisions(),
             };
             cmds[m.cmd]?.();
@@ -159,6 +162,9 @@ const HTML = /* html */ `<!DOCTYPE html>
   .msg.you .who { color: var(--vscode-terminal-ansiGreen); }
   .msg.system { color: var(--vscode-descriptionForeground); font-size: 12px; }
   .msg p { margin: 2px 0; }
+  .attach { border-left: 2px solid var(--vscode-textLink-foreground); padding: 2px 6px; margin: 6px 0; font-size: 12px; }
+  .attach .alabel button { padding: 0 5px; margin-left: 4px; }
+  .attach pre { margin: 2px 0 0; max-height: 7em; overflow: auto; font-family: var(--vscode-editor-font-family); }
   textarea { width: 100%; box-sizing: border-box; min-height: 52px; resize: vertical; background: var(--vscode-input-background);
     color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); font-family: inherit; padding: 4px; }
   .hint { font-size: 11px; color: var(--vscode-descriptionForeground); margin-top: 3px; }
@@ -334,7 +340,12 @@ function render() {
     h += '<div class="msg ' + c.who + '">' + (c.who === 'system' ? esc(c.text)
       : '<div class="who">' + c.who + '</div>' + (c.html || '<p>' + esc(c.text) + '</p>')) + '</div>';
   }
-  h += '</div><textarea id="input" placeholder="Message the agent (Enter to send, Shift+Enter for a new line)"></textarea>'
+  h += '</div>';
+  if (S.attachment) {
+    h += '<div class="attach"><div class="alabel">📎 ' + esc(S.attachment.label) + ' (' + S.attachment.lines + ' line' + (S.attachment.lines === 1 ? '' : 's')
+      + ') <button data-cmd="detach" title="Do not send the code">✕</button></div><pre>' + esc(S.attachment.preview) + '</pre></div>';
+  }
+  h += '<textarea id="input" placeholder="Message the agent (Enter to send, Shift+Enter for a new line)"></textarea>'
     + '<div class="bar"><button class="primary" onclick="send()">Send</button><button data-cmd="continue">Continue</button></div>'
     + '<div class="hint">Keys here: space play/pause · n/N next/back · a ask · s skip · f faster · i mode · b brief</div>';
   rest.innerHTML = h;

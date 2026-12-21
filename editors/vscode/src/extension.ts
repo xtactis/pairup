@@ -33,7 +33,13 @@ export function activate(ctx: vscode.ExtensionContext) {
   status.command = 'pairup.panel.focus';
   p.render = () => {
     panel.update();
-    if (S.session) { status.text = '$(pair-programming) ' + p.statusLine().split('  ')[0]; status.show(); } else status.hide();
+    if (S.session) {
+      status.text = '$(pair-programming) ' + p.statusLine().split('  ')[0];
+      // it is your turn (or the agent went quiet): make the item stand out
+      const turn = !S.ended && (S.showWaiter || S.chatWaiter || S.finished || S.quiet);
+      status.backgroundColor = turn ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+      status.show();
+    } else status.hide();
   };
   p.revealPanel = (focusChat) => panel.reveal(focusChat);
 
@@ -48,7 +54,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   const cmd = (id: string, f: (...a: any[]) => unknown) => ctx.subscriptions.push(vscode.commands.registerCommand(id, f));
   cmd('pairup.attach', (id?: string) => p.claim(typeof id === 'string' ? id : undefined));
   cmd('pairup.toggle', () => p.toggle());
-  cmd('pairup.ask', () => p.ask());
+  cmd('pairup.ask', () => p.ask()); // from the editor: the selection comes along
+  cmd('pairup.askSelection', () => p.ask());
+  cmd('pairup.detach', () => p.detach());
   cmd('pairup.continue', () => p.continue());
   cmd('pairup.next', () => p.next());
   cmd('pairup.prev', () => p.prev());

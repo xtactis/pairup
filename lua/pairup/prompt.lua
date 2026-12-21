@@ -39,6 +39,15 @@ function M.relayed(msg)
       .. ' if the plan no longer fits, and narrate what changes.'
 end
 
+--- The user selected code in the editor and asks about it: path, lines, the code, their words.
+function M.selection(sel, text)
+  local fence = '```'
+  while sel.text:find(fence, 1, true) do fence = fence .. '`' end
+  return ('The user selected this code in their editor and says something about it.\n\n'
+    .. 'File: %s, lines %d-%d\n%s%s\n%s\n%s\n\nTheir message:\n\n%s'):format(
+    sel.rel, sel.s, sel.e, fence, sel.lang or '', sel.text, fence, text)
+end
+
 M.continue = 'The user says: continue. Resume the work where you left off (re-issue any call '
     .. 'that was rejected if it is still appropriate).'
 M.continue_tour = 'The user says: continue. Resume the tour: show the next stop (or re-show the '

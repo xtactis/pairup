@@ -10,6 +10,7 @@ local prompt = require('pairup.prompt')
 local layout = require('pairup.layout')
 local tracker = require('pairup.tracker')
 local server = require('pairup.server')
+local attention = require('pairup.attention')
 
 local M = {}
 
@@ -70,6 +71,14 @@ local SERIAL = { edit = true, write = true, show = true, say = true, done = true
 --- Run one editor tool call from the agent. reply(text, is_error).
 function M.call(name, args, reply)
   if S.ended then return reply(prompt.ended) end
+  attention.activity(false) -- a call arrived: the agent is not quiet
+  do
+    local answer = reply
+    reply = function(text, err)
+      attention.activity(SERIAL[name]) -- answered: the agent gets to think now
+      answer(text, err)
+    end
+  end
   if SERIAL[name] then
     if S.waiting then
       table.insert(S.wait_queue, function() M.call(name, args, reply) end)
@@ -130,7 +139,7 @@ end
 
 -- Commands -------------------------------------------------------------------
 local function need_session()
-  if S.session then return true end
+  if S.session and not S.ended then return true end
   ui.notify('no pairup session in this editor; ask your agent to start one, or :Pairup <id>', vim.log.levels.WARN)
   return false
 end
@@ -139,6 +148,7 @@ function M.play()
   if not need_session() then return end
   S.playing = true
   S.started = true
+  attention.activity(false)
   ui.event('▶', 'playing', 'PairupTitle')
   flush_held()
   ui.render()
@@ -157,19 +167,67 @@ function M.toggle()
   if S.playing then M.pause() else M.play() end
 end
 
-function M.ask()
+--- sel: code selected in the editor ({ rel, s, e, text, lang }) to attach to the next message.
+function M.ask(sel)
   if not need_session() then return end
   if S.playing then M.pause() end
+  if sel then
+    S.attachment = sel
+    chat.set_attachment(('%s:%d-%d'):format(sel.rel, sel.s, sel.e))
+  end
   S.chatting = true
   ui.render()
   chat.open()
 end
 
+--- Lines l1..l2 of the current buffer (or, from visual mode, exactly what is selected).
+local function selection_of(buf, l1, l2, region)
+  local name = vim.api.nvim_buf_get_name(buf)
+  local real = name ~= '' and vim.bo[buf].buftype == ''
+  local lines = region or vim.api.nvim_buf_get_lines(buf, l1 - 1, l2, false)
+  return {
+    rel = real and U.relpath(name) or '(unsaved buffer)', path = real and name or nil, s = l1, e = l2,
+    text = table.concat(lines, '\n'), lang = vim.bo[buf].filetype,
+  }
+end
+
+--- Ask about the code selected in visual mode (what the user sees selected, even part of a line).
+function M.ask_visual()
+  local mode = vim.fn.mode()
+  local p1, p2 = vim.fn.getpos('v'), vim.fn.getpos('.')
+  local region = vim.fn.getregion(p1, p2, { type = mode })
+  local buf = vim.api.nvim_get_current_buf()
+  local l1, l2 = math.min(p1[2], p2[2]), math.max(p1[2], p2[2])
+  vim.cmd('normal! \27')
+  M.ask(selection_of(buf, l1, l2, region))
+end
+
+--- :[range]PairupAsk — whole lines; without a range, an ordinary ask.
+function M.ask_range(l1, l2)
+  if not l1 then return M.ask() end
+  M.ask(selection_of(vim.api.nvim_get_current_buf(), l1, l2))
+end
+
 --- A message typed into the chat modal.
 function M.user_message(text)
-  chat.append('you', text)
-  ui.event('»', text, 'PairupUser')
-  M.deliver(text)
+  local sel = S.attachment
+  S.attachment = nil
+  chat.set_attachment(nil)
+  if not sel then
+    chat.append('you', text)
+    ui.event('»', text, 'PairupUser')
+    return M.deliver(text)
+  end
+  local shown = U.split_lines(sel.text)
+  if #shown > 20 then shown = vim.list_extend(vim.list_slice(shown, 1, 20), { '…' }) end
+  chat.append('you', ('📎 %s:%d-%d\n```%s\n%s\n```\n\n%s'):format(sel.rel, sel.s, sel.e, sel.lang or '', table.concat(shown, '\n'), text))
+  ui.event('»', ('📎 %s:%d-%d\n%s'):format(sel.rel, sel.s, sel.e, text), 'PairupUser')
+  M.deliver(prompt.selection(sel, text))
+end
+
+function M.detach()
+  S.attachment = nil
+  chat.set_attachment(nil)
 end
 
 --- Get `text` to the agent by the quickest route. raw = an instruction (mode
@@ -325,6 +383,7 @@ end
 function M.end_session()
   if not S.session or S.ended then return ui.notify('no running session') end
   S.ended = true
+  attention.stop_watch()
   chat.close()
   S.chatting = false
   if typer.current then typer.abort('interrupted', prompt.ended) end
@@ -371,6 +430,7 @@ function M.attach(s)
   layout.ensure_tab(U.root_of(S.cwd))
   tracker.on_pause()
   server.set({ session = s.id })
+  attention.start_watch()
   brief_buf()
   ui.event('●', ('session %s: %s%s\nin %s'):format(s.id, S.mode == 'tour' and 'tour' or 'implementation',
     S.title ~= '' and (' — ' .. S.title) or '', S.cwd), 'PairupTitle')
@@ -498,8 +558,19 @@ local function serve_handlers()
       if p.cmd == 'state' then
         local log = vim.api.nvim_buf_get_lines(ui.log_buf(), 0, -1, false)
         return respond({ session = S.session or vim.NIL, mode = S.mode, status = ui.status_line(), stops = #S.stops,
-          log = log, editorSession = server.info().session })
+          log = log, editorSession = server.info().session,
+          notifications = { count = attention.count, sent = attention.sent, focused = attention.focused == nil and vim.NIL or attention.focused },
+          quiet = S.quiet, attachment = S.attachment and { rel = S.attachment.rel, s = S.attachment.s, e = S.attachment.e } or vim.NIL,
+          notice = ui.last_notice or vim.NIL })
       elseif p.cmd == 'message' then M.user_message(a)
+      elseif p.cmd == 'askSelection' then
+        -- select lines of a file and ask about them, like the visual-mode key would
+        if not (S.session and not S.ended) then ui.notify('no pairup session in this editor') return respond({ ok = false, notice = ui.last_notice }) end
+        local path = U.abspath(a.path)
+        local buf = U.file_buf(path)
+        vim.api.nvim_set_current_buf(buf)
+        M.ask(selection_of(buf, a.start, a['end']))
+        if a.text then M.user_message(a.text) end
       elseif p.cmd == 'end' then M.end_session()
       elseif p.cmd == 'next' then M.next()
       elseif p.cmd == 'play' then M.play()
@@ -507,6 +578,7 @@ local function serve_handlers()
       elseif p.cmd == 'pause' then M.pause()
       elseif p.cmd == 'continue' then M.continue()
       elseif p.cmd == 'wpm' then S.wpm = tonumber(a)
+      elseif p.cmd == 'focus' then attention.focused = a
       elseif p.cmd == 'userEdit' then
         -- the user types a line into a file (unsaved)
         local b = U.file_buf(U.abspath(a.path))
@@ -529,7 +601,7 @@ end
 -- Setup ----------------------------------------------------------------------
 M.key_order = { 'toggle', 'ask', 'continue', 'next', 'prev', 'mode', 'skip', 'faster', 'normal', 'brief', 'trail', 'decisions', 'stop', 'help' }
 M.key_desc = {
-  toggle = 'play / pause', ask = 'pause & chat with the agent', continue = 'close chat & continue',
+  toggle = 'play / pause', ask = 'pause & chat with the agent (visual mode: about the selection)', continue = 'close chat & continue',
   next = 'tour: next stop', prev = 'tour: previous stop', mode = 'switch tour ⇄ implement mode',
   skip = 'finish the current edit instantly', faster = 'fast-forward: double typing speed',
   normal = 'normal typing speed', brief = 'the brief the agent works from', trail = 'files read/edited (quickfix)',
@@ -538,6 +610,10 @@ M.key_desc = {
 M.config = {
   wpm = 100,
   autostart = nil, -- nil: tours start right away, implementations wait for play
+  notify = 'auto', -- when it is your turn: 'auto' | 'osc' | 'herdr' | 'desktop' | false (see README)
+  notify_osc = 9,  -- escape for 'osc': 9 or 777
+  notify_after = 15, -- seconds a tour stop waits before it notifies (asking/done notify at once)
+  quiet_minutes = 10, -- warn when the agent made no call for this long (0 = off)
   keys = {
     toggle = '<leader>pp', ask = '<leader>pa', continue = '<leader>pc', skip = '<leader>ps',
     next = '<leader>pn', prev = '<leader>pN', mode = '<leader>pi',
@@ -574,7 +650,9 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd('ColorScheme', { callback = hl_defaults })
   chat.on_send = M.user_message
   chat.on_continue = M.continue
+  chat.on_detach = M.detach
   tracker.setup()
+  attention.setup()
   if M.config.ignore_changes then vim.list_extend(tracker.ignore, M.config.ignore_changes) end
   ui.on_panel_created = M.panel_keymaps
   local acts = actions()
@@ -583,6 +661,15 @@ function M.setup(opts)
       local existing = vim.fn.maparg(lhs, 'n', false, true)
       if vim.tbl_isempty(existing) or (existing.desc or ''):match('^pairup') then
         vim.keymap.set('n', lhs, acts[k], { desc = 'pairup ' .. M.key_desc[k] })
+        if k == 'ask' then -- select code, then ask about it
+          local x = vim.fn.maparg(lhs, 'x', false, true)
+          if vim.tbl_isempty(x) or (x.desc or ''):match('^pairup') then
+            vim.keymap.set('x', lhs, function()
+              if not need_session() then return vim.cmd('normal! \27') end
+              M.ask_visual()
+            end, { desc = 'pairup ask about the selection' })
+          end
+        end
       else
         M.config.keys[k] = nil -- taken by the user's config: leave it alone
       end

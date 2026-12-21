@@ -114,6 +114,8 @@ function M.status_line()
       or S.show_waiter and ('📖 YOUR TURN — ' .. nkey .. ' next')
       or S.finished and '✔ DONE — ask a follow-up or end'
       or S.chat_waiter and '💬 WAITING FOR YOU'
+      or S.quiet and ('⚠ AGENT QUIET %s — it may have stopped; ask it, or end the session'):format(
+        require('pairup.attention').fmt(require('pairup.attention').minutes_quiet()))
       or (not S.playing) and (#S.held > 0 and '⏸ PAUSED (agent waiting)' or '⏸ PAUSED')
       or (tour and '… PREPARING' or '▶ WORKING')
   local speed = tour and 'tour' or S.mult > 1 and ('%dwpm ×%d'):format(S.wpm, S.mult) or ('%dwpm'):format(S.wpm)
@@ -195,6 +197,7 @@ function M.render()
 end
 
 function M.notify(msg, level)
+  M.last_notice = msg
   vim.notify('pairup: ' .. msg, level or vim.log.levels.INFO)
 end
 

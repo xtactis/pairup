@@ -250,6 +250,7 @@ function M.impl.say(a, reply)
   S.chat_waiter = function(msg) reply(msg) end
   ui.render()
   chat.open()
+  require('pairup.attention').waiting('say', 'the agent is asking you: ' .. vim.split(vim.trim(a.message or ''), '\n')[1])
 end
 
 function M.impl.narrate(a, reply)
@@ -275,6 +276,7 @@ function M.impl.done(a, reply)
     reply(msg)
   end
   ui.render()
+  require('pairup.attention').waiting('done', 'the agent is done: ' .. (vim.split(summary, '\n')[1] ~= '' and vim.split(summary, '\n')[1] or 'ask a follow-up, or end the session'))
 end
 
 --- Dispatch one MCP tools/call.

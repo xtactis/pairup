@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vscode = require("vscode");
+const attention_1 = require("./attention");
 const Dg = require("./diagram");
 const diff_1 = require("./diff");
 const P = require("./prompt");
@@ -42,6 +43,8 @@ class Pairup {
     decos = new Map();
     interrupted;
     showFinish;
+    attention;
+    lastNotice;
     constructor(server, out) {
         this.server = server;
         this.out = out;
@@ -50,6 +53,13 @@ class Pairup {
         vscode.workspace.onDidOpenTextDocument((d) => { if (state_1.S.session)
             setTimeout(() => tracker.baseline(d), 0); });
         vscode.workspace.onDidCloseTextDocument((d) => tracker.forget(d));
+        this.attention = new attention_1.Attention({
+            next: () => this.next(),
+            openChat: () => this.ask(),
+            end: () => this.endSession(),
+            render: () => this.render(),
+            event: (i, t, k) => this.event(i, t, k),
+        });
         this.handlers();
     }
     // helpers ---------------------------------------------------------------------
@@ -104,8 +114,9 @@ class Pairup {
                         : state_1.S.showWaiter ? '📖 YOUR TURN — next when you are done reading'
                             : state_1.S.finished ? '✔ DONE — ask a follow-up or end'
                                 : state_1.S.chatWaiter ? '💬 WAITING FOR YOU'
-                                    : !state_1.S.playing ? (state_1.S.held.length ? '⏸ PAUSED (agent waiting)' : '⏸ PAUSED')
-                                        : tour ? '… PREPARING' : '▶ WORKING';
+                                    : state_1.S.quiet ? `⚠ AGENT QUIET ${(0, attention_1.fmt)(this.attention.minutesQuiet())} — it may have stopped; ask it, or end the session`
+                                        : !state_1.S.playing ? (state_1.S.held.length ? '⏸ PAUSED (agent waiting)' : '⏸ PAUSED')
+                                            : tour ? '… PREPARING' : '▶ WORKING';
         const speed = tour ? 'tour' : state_1.S.mult > 1 ? `${state_1.S.wpm}wpm ×${state_1.S.mult}` : `${state_1.S.wpm}wpm`;
         return `${st}  ${speed}  ${state_1.S.session ? '#' + state_1.S.session : ''}`;
     }
@@ -160,6 +171,14 @@ class Pairup {
     call(name, args, reply) {
         if (state_1.S.ended)
             return reply(P.ended);
+        this.attention.activity(false); // a call arrived: the agent is not quiet
+        {
+            const answer = reply;
+            reply = (text, err) => {
+                this.attention.activity(SERIAL.has(name)); // answered: the agent gets to think now
+                answer(text, err);
+            };
+        }
         if (SERIAL.has(name)) {
             if (state_1.S.waiting) {
                 state_1.S.waitQueue.push(() => this.call(name, args, reply));
@@ -226,9 +245,10 @@ class Pairup {
     }
     // commands --------------------------------------------------------------------
     need() {
-        if (state_1.S.session)
+        if (state_1.S.session && !state_1.S.ended)
             return true;
-        vscode.window.showWarningMessage('pairup: no session in this window; ask your agent to start one, or run "pairup: Attach".');
+        this.lastNotice = 'no pairup session in this window; ask your agent to start one, or run "pairup: Attach"';
+        vscode.window.showWarningMessage('pairup: ' + this.lastNotice);
         return false;
     }
     play() {
@@ -236,6 +256,7 @@ class Pairup {
             return;
         state_1.S.playing = true;
         state_1.S.started = true;
+        this.attention.activity(false);
         this.event('▶', 'playing', 'title');
         this.flushHeld();
         this.render();
@@ -252,22 +273,54 @@ class Pairup {
         this.pause();
     else
         this.play(); }
-    ask() {
+    /** The code selected in the active text editor, if any (whole lines are reported, the text is what is selected). */
+    selectionOf(ed = vscode.window.activeTextEditor) {
+        if (!ed || ed.selection.isEmpty)
+            return undefined;
+        const doc = ed.document;
+        if (doc.uri.scheme !== 'file' && doc.uri.scheme !== 'untitled')
+            return undefined;
+        const r = ed.selection;
+        // a selection that ends at the start of a line does not include that line
+        const endLine = r.end.character === 0 && r.end.line > r.start.line ? r.end.line : r.end.line + 1;
+        return {
+            rel: doc.uri.scheme === 'file' ? this.relpath(doc.uri.fsPath) : '(unsaved buffer)',
+            s: r.start.line + 1, e: endLine, text: doc.getText(r), lang: doc.languageId === 'plaintext' ? '' : doc.languageId,
+        };
+    }
+    /** Pause and chat. fromEditor: attach the code selected in the editor to the next message. */
+    ask(fromEditor = true) {
         if (!this.need())
             return;
+        const sel = fromEditor ? this.selectionOf() : undefined;
         if (state_1.S.playing)
             this.pause();
+        if (sel)
+            state_1.S.attachment = sel;
         state_1.S.chatting = true;
         this.revealPanel(true);
         this.render();
     }
+    detach() { state_1.S.attachment = undefined; this.render(); }
     userMessage(text) {
         text = text.trim();
         if (!text)
             return;
-        this.chatAppend('you', text);
-        this.event('»', text, 'user');
-        this.deliver(text);
+        const sel = state_1.S.attachment;
+        state_1.S.attachment = undefined;
+        if (!sel) {
+            this.chatAppend('you', text);
+            this.event('»', text, 'user');
+            return this.deliver(text);
+        }
+        const shown = sel.text.split('\n');
+        const code = shown.length > 20 ? shown.slice(0, 20).join('\n') + '\n…' : sel.text;
+        let fence = '```';
+        while (code.includes(fence))
+            fence += '`';
+        this.chatAppend('you', `📎 ${sel.rel}:${sel.s}-${sel.e}\n\n${fence}${sel.lang}\n${code}\n${fence}\n\n${text}`);
+        this.event('»', `📎 ${sel.rel}:${sel.s}-${sel.e}\n${text}`, 'user');
+        this.deliver(P.selection(sel, text));
     }
     deliver(text, raw = false) {
         if (!raw)
@@ -377,6 +430,7 @@ class Pairup {
         if (!state_1.S.session || state_1.S.ended)
             return void vscode.window.showInformationMessage('pairup: no running session');
         state_1.S.ended = true;
+        this.attention.stopWatch();
         state_1.S.chatting = false;
         if (typer.current)
             typer.abort('interrupted', P.ended);
@@ -414,6 +468,7 @@ class Pairup {
             e.setDecorations(exports.stopDeco, []);
         }
         tracker.onPause();
+        this.attention.startWatch();
         this.server.set({ session: s.id });
         this.briefChanged.fire(vscode.Uri.parse('pairup-brief:/brief.md'));
         this.event('●', `session ${s.id}: ${state_1.S.mode === 'tour' ? 'tour' : 'implementation'}${state_1.S.title ? ' — ' + state_1.S.title : ''}\nin ${state_1.S.cwd}`, 'title');
@@ -542,10 +597,29 @@ class Pairup {
                     case 'state': return respond({
                         session: state_1.S.session ?? null, mode: state_1.S.mode, status: this.statusLine(), stops: state_1.S.stops.length,
                         log: state_1.S.log.map((l) => l.icon + ' ' + l.text), editorSession: this.server.info.session ?? null,
+                        notifications: { count: this.attention.count, sent: this.attention.sent, focused: this.attention.focused },
+                        quiet: state_1.S.quiet,
+                        attachment: state_1.S.attachment ? { rel: state_1.S.attachment.rel, s: state_1.S.attachment.s, e: state_1.S.attachment.e } : null,
+                        notice: this.lastNotice ?? null,
                     });
                     case 'message':
                         this.userMessage(a);
                         break;
+                    case 'askSelection': {
+                        // select lines of a file and ask about them, like the editor command would
+                        if (!(state_1.S.session && !state_1.S.ended)) {
+                            this.need();
+                            return respond({ ok: false, notice: this.lastNotice });
+                        }
+                        return void this.openDoc(this.abspath(a.path)).then(async (doc) => {
+                            const ed = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+                            ed.selection = new vscode.Selection(a.start - 1, 0, a.end - 1, doc.lineAt(a.end - 1).text.length);
+                            this.ask();
+                            if (a.text)
+                                this.userMessage(a.text);
+                            respond({ ok: true });
+                        });
+                    }
                     case 'end':
                         this.endSession();
                         break;
@@ -566,6 +640,9 @@ class Pairup {
                         break;
                     case 'wpm':
                         state_1.S.wpm = Number(a);
+                        break;
+                    case 'focus':
+                        this.attention.focused = !!a;
                         break;
                     case 'userEdit': {
                         // the user types a line into a file (unsaved)
@@ -809,6 +886,7 @@ class Pairup {
             state_1.S.chatWaiter = chat;
             this.showFinish = finish;
             await this.renderStop(state_1.S.stops.length - 1);
+            this.attention.waiting('stop', `your turn: stop ${state_1.S.stops.length}${a.title ? ' — ' + a.title : ''}, press next when you have read it`);
         },
         say(a, reply) {
             state_1.S.playing = false;
@@ -819,6 +897,7 @@ class Pairup {
             state_1.S.chatWaiter = (msg) => reply(msg);
             this.revealPanel(true);
             this.render();
+            this.attention.waiting('say', 'the agent is asking you: ' + String(a.message || '').trim().split('\n')[0]);
         },
         narrate(a, reply) {
             const t = String(a.text || '').trim();
@@ -843,6 +922,7 @@ class Pairup {
             this.event('·', `ask a follow-up with ${this.key('ask', 'pairup: Pause and chat')}, switch modes with ${this.key('mode', 'pairup: Switch')}, or end the session with ${this.key('end', 'pairup: End')}`, 'tool');
             state_1.S.chatWaiter = (msg) => { state_1.S.finished = false; this.render(); reply(msg); };
             this.render();
+            this.attention.waiting('done', 'the agent is done: ' + (summary.split('\n')[0] || 'ask a follow-up, or end the session'));
         },
     };
     // tour ------------------------------------------------------------------------

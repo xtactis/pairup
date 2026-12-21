@@ -38,6 +38,9 @@ function activate(ctx) {
         panel.update();
         if (state_1.S.session) {
             status.text = '$(pair-programming) ' + p.statusLine().split('  ')[0];
+            // it is your turn (or the agent went quiet): make the item stand out
+            const turn = !state_1.S.ended && (state_1.S.showWaiter || state_1.S.chatWaiter || state_1.S.finished || state_1.S.quiet);
+            status.backgroundColor = turn ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
             status.show();
         }
         else
@@ -51,7 +54,9 @@ function activate(ctx) {
     const cmd = (id, f) => ctx.subscriptions.push(vscode.commands.registerCommand(id, f));
     cmd('pairup.attach', (id) => p.claim(typeof id === 'string' ? id : undefined));
     cmd('pairup.toggle', () => p.toggle());
-    cmd('pairup.ask', () => p.ask());
+    cmd('pairup.ask', () => p.ask()); // from the editor: the selection comes along
+    cmd('pairup.askSelection', () => p.ask());
+    cmd('pairup.detach', () => p.detach());
     cmd('pairup.continue', () => p.continue());
     cmd('pairup.next', () => p.next());
     cmd('pairup.prev', () => p.prev());

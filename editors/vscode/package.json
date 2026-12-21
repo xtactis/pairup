@@ -21,7 +21,9 @@
     "commands": [
       { "command": "pairup.attach", "title": "pairup: Attach a waiting session" },
       { "command": "pairup.toggle", "title": "pairup: Play / pause" },
-      { "command": "pairup.ask", "title": "pairup: Pause and chat with the agent" },
+      { "command": "pairup.ask", "title": "pairup: Pause and chat with the agent (about the selection, if any)" },
+      { "command": "pairup.askSelection", "title": "Ask pairup about the selection" },
+      { "command": "pairup.detach", "title": "pairup: Drop the attached code from the next message" },
       { "command": "pairup.continue", "title": "pairup: Continue" },
       { "command": "pairup.next", "title": "pairup: Next stop" },
       { "command": "pairup.prev", "title": "pairup: Previous stop" },
@@ -33,6 +35,11 @@
       { "command": "pairup.decisions", "title": "pairup: Show the decision log" },
       { "command": "pairup.end", "title": "pairup: End the session" }
     ],
+    "menus": {
+      "editor/context": [
+        { "command": "pairup.askSelection", "when": "editorHasSelection", "group": "navigation@99" }
+      ]
+    },
     "keybindings": [
       { "command": "pairup.toggle", "key": "ctrl+alt+p p", "mac": "cmd+alt+p p" },
       { "command": "pairup.ask", "key": "ctrl+alt+p a", "mac": "cmd+alt+p a" },
@@ -53,6 +60,18 @@
         "pairup.autostart": {
           "type": ["boolean", "null"], "default": null,
           "description": "Start sessions without waiting for play. Default: tours start right away, implementations wait for play."
+        },
+        "pairup.notify": {
+          "type": "boolean", "default": true,
+          "description": "Show a message when it is your turn (a tour stop is waiting for next, the agent asked something, it is done) and when the agent has gone quiet."
+        },
+        "pairup.notifyAfter": {
+          "type": "number", "default": 15,
+          "description": "Seconds a tour stop waits for you before it shows a message (asking and finishing show one at once; a stop shows one at once when the window is not in front)."
+        },
+        "pairup.quietMinutes": {
+          "type": "number", "default": 10,
+          "description": "Warn when the agent has made no call for this many minutes although it should be working (0 = off)."
         },
         "pairup.socketDir": {
           "type": "string", "default": "",

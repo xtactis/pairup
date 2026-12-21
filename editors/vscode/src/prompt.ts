@@ -25,6 +25,14 @@ export const relayed = (msg: string) =>
   "Message from the main conversation (the user's design session):\n\n" + msg
   + `\n\nTake it into account now: adjust what you are doing, re-plan with ${tool('plan')} if the plan no longer fits, and narrate what changes.`;
 
+/** The user selected code in the editor and says something about it. */
+export function selection(sel: { rel: string; s: number; e: number; text: string; lang: string }, text: string): string {
+  let fence = '```';
+  while (sel.text.includes(fence)) fence += '`';
+  return 'The user selected this code in their editor and says something about it.\n\n'
+    + `File: ${sel.rel}, lines ${sel.s}-${sel.e}\n${fence}${sel.lang}\n${sel.text}\n${fence}\n\nTheir message:\n\n${text}`;
+}
+
 export const cont = 'The user says: continue. Resume the work where you left off (re-issue any call that was rejected if it is still appropriate).';
 export const contTour = 'The user says: continue. Resume the tour: show the next stop (or re-show the stop you were on if your answer took the screen elsewhere).';
 export const ended = 'The user ended this pairup session (the normal way a session finishes). Stop now: do not '

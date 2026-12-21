@@ -3,6 +3,7 @@ export interface PlanItem { id: string; title: string; files: string[]; status: 
 export interface Stop { path: string; s: number; e: number; title?: string; text: string; node?: string }
 export interface Update { at: number; text: string }
 export interface ChatMsg { who: 'you' | 'agent' | 'system'; text: string; html?: string }
+export interface Selection { rel: string; s: number; e: number; text: string; lang: string }
 export interface LogLine { icon: string; text: string; kind: string }
 
 export const S = {
@@ -27,6 +28,8 @@ export const S = {
   chatting: false,
   chatWaiter: undefined as ((msg: string, raw?: boolean) => void) | undefined,
   answering: false,
+  quiet: false,
+  attachment: undefined as Selection | undefined,
   waiting: false,
   waitQueue: [] as (() => void)[],
 
@@ -47,7 +50,7 @@ export function reset() {
     session: undefined, title: '', brief: '', updates: [],
     started: false, playing: false, links: 0, disconnected: false, finished: false, ended: false,
     held: [], inbox: undefined, inboxRaw: false, chatting: false, chatWaiter: undefined, answering: false,
-    waiting: false, waitQueue: [],
+    waiting: false, waitQueue: [], quiet: false, attachment: undefined,
     plan: [], trail: [], touched: new Map(), log: [], chat: [], mult: 1,
     stops: [], stopView: undefined, showWaiter: undefined, diagram: undefined, mode: 'implement',
   });

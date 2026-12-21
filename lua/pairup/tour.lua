@@ -212,6 +212,8 @@ function M.show(a, reply)
   M._chat = function(msg, raw) finish(raw and msg or (msg .. '\n\n' .. M.ASKED)) end
   S.chat_waiter = M._chat
   M.render_stop(#S.stops)
+  require('pairup.attention').waiting('stop', ('your turn: stop %d%s, press next when you have read it'):format(
+    #S.stops, a.title and (' — ' .. a.title) or ''))
 end
 
 function M.next()

@@ -23,6 +23,8 @@ exports.S = {
     chatting: false,
     chatWaiter: undefined,
     answering: false,
+    quiet: false,
+    attachment: undefined,
     waiting: false,
     waitQueue: [],
     plan: [],
@@ -40,7 +42,7 @@ function reset() {
         session: undefined, title: '', brief: '', updates: [],
         started: false, playing: false, links: 0, disconnected: false, finished: false, ended: false,
         held: [], inbox: undefined, inboxRaw: false, chatting: false, chatWaiter: undefined, answering: false,
-        waiting: false, waitQueue: [],
+        waiting: false, waitQueue: [], quiet: false, attachment: undefined,
         plan: [], trail: [], touched: new Map(), log: [], chat: [], mult: 1,
         stops: [], stopView: undefined, showWaiter: undefined, diagram: undefined, mode: 'implement',
     });
