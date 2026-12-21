@@ -206,6 +206,7 @@ local function deleted_buf(path, old)
   if ft then vim.bo[b].filetype = ft end
   return b
 end
+M.deleted_buf = deleted_buf
 
 function M.show(a, reply)
   local path = U.abspath(a.path)
@@ -235,6 +236,14 @@ function M.show(a, reply)
     for _, it in ipairs(S.plan) do
       if it.id == tostring(a.item) then it.status = 'active'
       elseif it.status == 'active' then it.status = 'done' end
+    end
+  end
+  if S.resumed then
+    -- the call that was waiting when the editor went away, sent again: replace its restored copy
+    S.resumed = false
+    local last = S.stops[#S.stops]
+    if last and last.path == path and last.s == s and last.e == e and last.node == (a.node and tostring(a.node)) then
+      table.remove(S.stops)
     end
   end
   table.insert(S.stops, { path = path, s = s, e = e, title = a.title, text = a.explanation or '', node = a.node and tostring(a.node),

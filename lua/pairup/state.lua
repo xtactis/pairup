@@ -43,7 +43,7 @@ function M.reset()
   M.session, M.title, M.brief, M.updates = nil, '', '', {}
   M.started, M.playing, M.links, M.disconnected, M.finished, M.ended = false, false, 0, false, false, false
   M.held, M.inbox, M.inbox_raw, M.chatting, M.chat_waiter, M.answering = {}, nil, false, false, nil, false
-  M.waiting, M.wait_queue, M.quiet, M.attachment = false, {}, false, nil
+  M.waiting, M.wait_queue, M.quiet, M.attachment, M.resumed = false, {}, false, nil, false
   M.plan, M.trail, M.touched, M.carry_note, M.mult = {}, {}, {}, nil, 1
   M.stops, M.stop_view, M.show_waiter, M.diagram = {}, nil, nil, nil
   M.review_marks, M.review_buf = nil, nil

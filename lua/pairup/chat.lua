@@ -36,6 +36,8 @@ end
 
 local function valid(w) return w and api.nvim_win_is_valid(w) end
 
+M.log_buf = log_buf
+
 function M.is_open() return valid(log_win) end
 
 function M.append(who, text)

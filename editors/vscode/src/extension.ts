@@ -28,11 +28,13 @@ export function activate(ctx: vscode.ExtensionContext) {
   });
 
   const p = new Pairup(server, out);
+  p.memento = ctx.workspaceState;
   const panel = new Panel(p);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'pairup.panel.focus';
   p.render = () => {
     panel.update();
+    p.saveSoon();
     if (S.session) {
       status.text = '$(pair-programming) ' + p.statusLine().split('  ')[0];
       // it is your turn (or the agent went quiet): make the item stand out
@@ -72,6 +74,8 @@ export function activate(ctx: vscode.ExtensionContext) {
   cmd('pairup.diagram', () => panel.openDiagram());
   cmd('pairup.decisions', () => p.decisions());
   cmd('pairup.end', () => p.endSession());
+  // reloaded window (or remote reconnect): pick the session back up
+  setTimeout(() => p.reattach(), 0);
 }
 
 export function deactivate() {

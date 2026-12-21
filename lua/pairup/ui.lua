@@ -194,6 +194,7 @@ function M.render()
   end)
   vim.g.pairup_status = M.status_line()
   pcall(vim.cmd.redrawstatus)
+  require('pairup.persist').save_soon()
 end
 
 function M.notify(msg, level)

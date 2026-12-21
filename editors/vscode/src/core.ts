@@ -419,7 +419,73 @@ export class Pairup {
     this.flushHeld();
     this.server.set({ session: null });
     try { fs.unlinkSync(this.server.sessionPath(S.session)); } catch { /* gone */ }
+    try { fs.unlinkSync(this.viewPath(S.session)); } catch { /* none */ }
+    this.memento?.update('pairup.session', undefined);
     this.event('■', 'session ended', 'title');
+  }
+
+  // the session's view, kept next to the session file so a reloaded window picks up where it was
+  memento?: vscode.Memento;
+  private saveTimer?: NodeJS.Timeout;
+
+  viewPath(id: string) { return this.server.sessionPath(id).replace(/\.json$/, '.view.json'); }
+
+  saveSoon() {
+    if (this.saveTimer || !S.session || S.ended) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      if (!S.session || S.ended) return;
+      const v = {
+        version: 1, mode: S.mode, started: S.started, plan: S.plan, trail: S.trail, touched: [...S.touched],
+        stops: S.stops.map((st) => ({ path: st.path, s: st.s, e: st.e, title: st.title, text: st.text, node: st.node, review: st.review })),
+        diagram: S.diagram ? S.diagram.spec : null,
+        log: S.log.slice(-500), chat: S.chat.map((c) => ({ who: c.who, text: c.text })),
+      };
+      try {
+        const p = this.viewPath(S.session);
+        fs.writeFileSync(p + '.tmp', JSON.stringify(v));
+        fs.renameSync(p + '.tmp', p);
+      } catch (e) { this.log('saving the view: ' + e); }
+    }, 300);
+  }
+
+  loadView(id: string): any {
+    try { return JSON.parse(fs.readFileSync(this.viewPath(id), 'utf8')); } catch { return undefined; }
+  }
+
+  private restoreView(v: any) {
+    if (v.mode === 'tour' || v.mode === 'implement') S.mode = v.mode;
+    S.plan = Array.isArray(v.plan) ? v.plan : [];
+    S.trail = Array.isArray(v.trail) ? v.trail : [];
+    S.touched = new Map(Array.isArray(v.touched) ? v.touched : []);
+    S.stops = Array.isArray(v.stops) ? v.stops : [];
+    S.started = !!v.started || S.started;
+    if (Array.isArray(v.log) && v.log.length) S.log = v.log;
+    S.chat = Array.isArray(v.chat) ? v.chat : [];
+    for (const c of S.chat) if (c.who !== 'system') markdown(c.text).then((h) => { (c as any).html = h; this.render(); });
+    if (v.diagram) {
+      const d = Dg.render(v.diagram);
+      if (typeof d !== 'string') S.diagram = { spec: v.diagram, render: d };
+    }
+    S.resumed = true;
+    this.event('↺', `restored the session view (${S.stops.length} stops, ${S.plan.length} plan items)`, 'title');
+    if (S.stops.length) void this.renderStop(S.stops.length - 1);
+  }
+
+  /** After a window reload: take back the session this workspace had, if its editor is gone. */
+  reattach() {
+    const id = this.memento?.get<string>('pairup.session');
+    if (!id || S.session) return;
+    const s = this.server.readSession(id);
+    if (!s) { this.memento?.update('pairup.session', undefined); return; }
+    if (s.editor && s.editor !== this.server.sockPath && fs.existsSync(s.editor)) {
+      // still open elsewhere, unless that editor died and left its socket behind
+      const pid = Number((/editor-(\d+)\.sock$/.exec(s.editor) || [])[1]);
+      let alive = !pid;
+      if (pid) { try { process.kill(pid, 0); alive = true; } catch { alive = false; } }
+      if (alive) return;
+    }
+    void this.claim(id);
   }
 
   // sessions --------------------------------------------------------------------
@@ -442,6 +508,9 @@ export class Pairup {
     this.event('·', S.mode === 'tour'
       ? `${this.key('next', '')} next stop · ${this.key('prev', '')} previous · ${this.key('ask', '')} ask · ${this.key('brief', '')} brief`
       : `${this.key('toggle', '')} to start · ${this.key('ask', '')} to talk · ${this.key('brief', '')} brief`, 'tool');
+    const saved = this.loadView(s.id);
+    if (saved) this.restoreView(saved);
+    this.memento?.update('pairup.session', s.id);
     this.revealPanel();
     let auto = this.config<boolean | null>('autostart');
     if (auto === null || auto === undefined) auto = S.mode === 'tour';
@@ -544,6 +613,7 @@ export class Pairup {
         switch (p.cmd) {
           case 'state': return respond({
             session: S.session ?? null, mode: S.mode, status: this.statusLine(), stops: S.stops.length,
+            plan: S.plan.length, diagram: !!S.diagram,
             log: S.log.map((l) => l.icon + ' ' + l.text), editorSession: this.server.info.session ?? null,
             notifications: { count: this.attention.count, sent: this.attention.sent, focused: this.attention.focused },
             quiet: S.quiet,
@@ -763,6 +833,12 @@ export class Pairup {
         }
       }
       const st: Stop = { path: p, s, e, title: a.title, text: a.explanation || '', node: a.node !== undefined ? String(a.node) : undefined, review: rv };
+      if (S.resumed) {
+        // the call that was waiting when the window went away, sent again: replace its restored copy
+        S.resumed = false;
+        const last = S.stops[S.stops.length - 1];
+        if (last && last.path === st.path && last.s === st.s && last.e === st.e && last.node === st.node) S.stops.pop();
+      }
       S.stops.push(st);
       S.trail.push({ path: p, kind: 'tour', line: s });
       this.event('📍', `${S.stops.length}. ${this.relpath(p)}:${s}-${e}${a.title ? '  — ' + a.title : ''}`, 'active');

@@ -10,6 +10,7 @@ local prompt = require('pairup.prompt')
 local layout = require('pairup.layout')
 local tracker = require('pairup.tracker')
 local server = require('pairup.server')
+local persist = require('pairup.persist')
 local attention = require('pairup.attention')
 
 local M = {}
@@ -403,6 +404,8 @@ function M.end_session()
   flush_held()
   server.set({ session = vim.NIL })
   os.remove(server.session_path(S.session))
+  persist.remove(S.session)
+  persist.remember(vim.fn.getcwd(-1, -1), nil)
   ui.event('■', 'session ended', 'PairupTitle')
   ui.render()
 end
@@ -440,6 +443,9 @@ function M.attach(s)
   server.set({ session = s.id })
   attention.start_watch()
   brief_buf()
+  local saved = persist.load(s.id)
+  if saved then persist.restore(saved) end
+  persist.remember(vim.fn.getcwd(-1, -1), s.id)
   ui.event('●', ('session %s: %s%s\nin %s'):format(s.id, S.mode == 'tour' and 'tour' or 'implementation',
     S.title ~= '' and (' — ' .. S.title) or '', S.cwd), 'PairupTitle')
   local k = M.config.keys
@@ -566,6 +572,7 @@ local function serve_handlers()
       if p.cmd == 'state' then
         local log = vim.api.nvim_buf_get_lines(ui.log_buf(), 0, -1, false)
         return respond({ session = S.session or vim.NIL, mode = S.mode, status = ui.status_line(), stops = #S.stops,
+          plan = #S.plan, diagram = S.diagram ~= nil,
           log = log, editorSession = server.info().session,
           notifications = { count = attention.count, sent = attention.sent, focused = attention.focused == nil and vim.NIL or attention.focused },
           quiet = S.quiet, attachment = S.attachment and { rel = S.attachment.rel, s = S.attachment.s, e = S.attachment.e } or vim.NIL,
@@ -685,7 +692,11 @@ function M.setup(opts)
     end
   end
   serve_handlers()
-  if M.config.listen ~= false and not vim.g.pairup_no_listen then server.start() end
+  if M.config.listen ~= false and not vim.g.pairup_no_listen then
+    server.start()
+    -- restarted in a directory whose session lost its editor: take it back
+    vim.schedule(function() pcall(persist.reattach) end)
+  end
 end
 
 return M

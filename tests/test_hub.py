@@ -68,7 +68,7 @@ def new_editor_info(before, timeout=60):
     raise SystemExit("editor did not register")
 
 
-def start_editor(name, cwd, kind=EDITOR, tab=None, env_extra=None):
+def start_editor(name, cwd, kind=EDITOR, tab=None, env_extra=None, again=False):
     env = dict(base_env)
     env.update(env_extra or {})
     if tab:
@@ -80,7 +80,7 @@ def start_editor(name, cwd, kind=EDITOR, tab=None, env_extra=None):
         cmd = ["nvim", "--headless", "-u", "NONE", "-c", "lua " + lua]
     else:
         ud = os.path.join(tmp, "vscode-" + name)
-        os.makedirs(os.path.join(ud, "User"))
+        os.makedirs(os.path.join(ud, "User"), exist_ok=again)
         with open(os.path.join(ud, "User", "settings.json"), "w") as f:
             json.dump({"security.workspace.trust.enabled": False, "workbench.startupEditor": "none",
                        "pairup.wpm": 60000, "pairup.autostart": True, "git.enabled": False}, f)
@@ -470,6 +470,35 @@ try:
     m_r.close()
     os.killpg(procs[-1].pid, signal.SIGKILL)
     procs.pop()
+
+    # the editor dies mid-tour: started again, it re-attaches by itself and restores the view;
+    # the stop the agent was waiting on comes again and replaces its copy
+    D = start_editor("rc", project)
+    md = Mcp({"PAIRUP_EDITOR": D["socket"]})
+    txt, err = md.call("start", {"brief": "Tour.", "mode": "tour"})
+    sid_d = txt.split("`")[1]
+    md.call("plan", {"session": sid_d, "items": [{"id": "1", "title": "main", "files": ["src/app.py"]}, {"id": "2", "title": "greet", "files": ["src/greet.py"]}]})
+    md.call("diagram", {"session": sid_d, "nodes": [{"id": "m", "label": "main"}, {"id": "g", "label": "greet"}], "edges": [{"from": "m", "to": "g"}]})
+    rid = md.call_async("show", {"session": sid_d, "path": "src/app.py", "start_line": 1, "end_line": 2, "explanation": "one", "node": "m", "item": "1"})
+    ok(wait_for(lambda: "YOUR TURN" in state(D)["status"]), "first stop up")
+    ctl(D, "next")
+    md.text(rid)
+    rid = md.call_async("show", {"session": sid_d, "path": "src/greet.py", "start_line": 1, "end_line": 2, "explanation": "two", "node": "g", "item": "2"})
+    ok(wait_for(lambda: "YOUR TURN" in state(D)["status"] and state(D)["stops"] == 2), "second stop up")
+    time.sleep(0.6)  # let the view be saved
+    proc_d = procs[-1]
+    os.killpg(proc_d.pid, signal.SIGKILL)
+    proc_d.wait()
+    D2 = start_editor("rc", project, again=True)
+    ok(wait_for(lambda: state(D2)["session"] == sid_d, 20), "restarted editor re-attached by itself: %s" % state(D2))
+    ok(wait_for(lambda: "YOUR TURN" in state(D2)["status"], 20), "the waiting stop came back: %s" % state(D2)["status"])
+    st = state(D2)
+    ok(st["stops"] == 2 and st["plan"] == 2 and st["diagram"], "view restored without a duplicate stop: %s" % st)
+    ctl(D2, "next")
+    txt, _ = md.text(rid, 15)
+    ok(txt and "pressed next" in txt, "next answers the agent's original call: %s" % txt)
+    ctl(D2, "end")
+    md.close()
 
     # same terminal tab wins (neovim in herdr)
     C = start_editor("c", tmp, kind="nvim", tab="w9:tT")

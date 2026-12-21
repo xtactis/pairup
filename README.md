@@ -241,8 +241,13 @@ setting). When the agent starts a session, `pairup mcp` picks the editor:
 4. else none: the agent tells you to run `:Pairup <id>` (VS Code: "pairup:
    Attach a waiting session") in the editor you want.
 
-One session per editor at a time. If the editor closes, the session waits for
-`:Pairup <id>` in another one; if the agent's harness exits, the editor says so.
+One session per editor at a time. The editor keeps a copy of the session's view
+(outline, stops, diagram, activity, chat) next to the session file: if it closes,
+crashes or the VS Code window reloads, starting it again in the same directory
+(neovim) or workspace (VS Code) re-attaches the session by itself and puts the
+view back, and the stop the agent was waiting on comes back where it was. You
+can also take the session to another editor with `:Pairup <id>`. If the agent's
+harness exits, the editor says so.
 
 If a session doesn't attach, run `pairup doctor` *from inside your agent* (ask
 it to run the command, or to call the pairup `doctor` tool). It reports the
