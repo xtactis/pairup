@@ -1,0 +1,54 @@
+// Shared mutable state for the pairup session attached to this window.
+export interface PlanItem { id: string; title: string; files: string[]; status: string }
+export interface Stop { path: string; s: number; e: number; title?: string; text: string; node?: string }
+export interface Update { at: number; text: string }
+export interface ChatMsg { who: 'you' | 'agent' | 'system'; text: string; html?: string }
+export interface LogLine { icon: string; text: string; kind: string }
+
+export const S = {
+  session: undefined as string | undefined,
+  title: '',
+  brief: '',
+  updates: [] as Update[],
+  cwd: '',
+  wpm: 100,
+  mult: 1,
+  mode: 'implement' as 'implement' | 'tour',
+
+  started: false,
+  playing: false,
+  links: 0,
+  disconnected: false,
+  finished: false,
+  ended: false,
+  held: [] as (() => void)[],
+  inbox: undefined as string | undefined,
+  inboxRaw: false,
+  chatting: false,
+  chatWaiter: undefined as ((msg: string, raw?: boolean) => void) | undefined,
+  answering: false,
+  waiting: false,
+  waitQueue: [] as (() => void)[],
+
+  plan: [] as PlanItem[],
+  trail: [] as { path: string; kind: string; line: number }[],
+  touched: new Map<string, string>(),
+  log: [] as LogLine[],
+  chat: [] as ChatMsg[],
+
+  stops: [] as Stop[],
+  stopView: undefined as number | undefined,
+  showWaiter: undefined as (() => void) | undefined,
+  diagram: undefined as { spec: any; render: import('./diagram').Rendered } | undefined,
+};
+
+export function reset() {
+  Object.assign(S, {
+    session: undefined, title: '', brief: '', updates: [],
+    started: false, playing: false, links: 0, disconnected: false, finished: false, ended: false,
+    held: [], inbox: undefined, inboxRaw: false, chatting: false, chatWaiter: undefined, answering: false,
+    waiting: false, waitQueue: [],
+    plan: [], trail: [], touched: new Map(), log: [], chat: [], mult: 1,
+    stops: [], stopView: undefined, showWaiter: undefined, diagram: undefined, mode: 'implement',
+  });
+}

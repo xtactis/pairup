@@ -6,7 +6,7 @@ description: Hand the implementation of a design discussed in this conversation 
 # Hand an implementation to pairup
 
 The `pairup` subagent implements the design in the user's editor while they
-watch; every edit is typed out live. It knows only what you put in the brief,
+watch; every edit is typed out live. Their editor is neovim or VS Code. It knows only what you put in the brief,
 so the brief carries this whole conversation's outcome. You stay available to
 the user for design questions while it works.
 
@@ -32,7 +32,7 @@ pairup is not set up: tell the user to run pairup's `install.sh` and restart.
    prompt it gives you. Don't wait for it.
 
 4. Tell the user in two lines: where it opened (or that they need to run
-   `:Pairup <id>` in their editor), and that implementation starts when they
+   `:Pairup <id>` in neovim, or "pairup: Attach a waiting session" in VS Code), and that implementation starts when they
    press play there. They can keep talking to you here.
 
 5. While it runs, don't change the code yourself. When the user changes the

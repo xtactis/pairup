@@ -6,8 +6,8 @@ walk you through how some code works, one stop at a time.
 
 ## Quick start
 
-You need neovim 0.11+, python3, and [Claude Code](https://claude.com/claude-code)
-or [opencode](https://opencode.ai) v2.
+You need python3, [Claude Code](https://claude.com/claude-code) or
+[opencode](https://opencode.ai) v2, and neovim 0.11+ or VS Code 1.90+.
 
 ```sh
 git clone <this repo> ~/src/pairup && cd ~/src/pairup
@@ -15,13 +15,16 @@ git clone <this repo> ~/src/pairup && cd ~/src/pairup
 opencode service restart   # opencode only; then restart Claude Code / opencode
 ```
 
-Open neovim next to your agent (same terminal tab if you use herdr or tmux),
-then in the agent:
+Open your editor next to the agent: neovim in the same herdr/tmux tab, or run
+the agent in VS Code's integrated terminal. Then, in the agent:
 
 - *"show me how X works in this repo"*: a guided tour in the editor; press
   `<leader>pn` for the next stop;
 - after a design discussion, *"ok, let's implement this"*: press `<leader>pp`
   in the editor to start watching it typed out.
+
+(In VS Code the keys are `Ctrl+Alt+P` then a letter, or the buttons in the
+pairup side panel; see [VS Code](#vs-code).)
 
 If nothing shows up in the editor, ask the agent to run `pairup doctor`.
 lazy.nvim users can also add `{ '<you>/pairup', build = './install.sh' }`.
@@ -70,6 +73,33 @@ switches the session between tour and implement mode.
 When the subagent is finished it calls `done` and waits: ask a follow-up,
 switch modes, or end the session with `<leader>px`.
 
+## VS Code
+
+The extension in `editors/vscode` does what the neovim plugin does: live typing
+with highlights, reference files beside the code, tour stops, your own edits
+reported to the agent, and a **pairup** side panel with the status, buttons,
+stop notes, the diagram (click a box to go to its stop), the plan, activity and
+the chat.
+
+- **Install**: `./install.sh` installs it when `code` is on your PATH
+  (`pairup install vscode` does just that). It builds a `.vsix` from the
+  compiled JavaScript in the repo, so it needs no node. Reload open windows
+  afterwards.
+- **Remote / devbox**: it is a workspace extension, so it runs on the machine
+  with the code, next to the agent. Run `./install.sh` in a VS Code terminal
+  on the devbox; `code` there installs into the remote server.
+- **Pairing**: VS Code's integrated terminals get `PAIRUP_EDITOR` set to the
+  window's socket, so an agent started in one pairs with that window, however
+  many windows are open. (Neovim does the same for `:terminal`.)
+- **Keys**: `Ctrl+Alt+P` (`Cmd+Alt+P` on macOS), then `P` play/pause, `A` ask,
+  `C` continue, `N` / `Shift+N` next/previous stop, `I` switch mode, `S` skip,
+  `F` / `Shift+F` faster/normal speed, `B` brief, `X` end. In the side panel,
+  single keys work too (space, a, n, N, s, f, i, b). Every action is also a
+  "pairup: …" command, and "pairup: Attach a waiting session" is `:Pairup`.
+- **Settings**: `pairup.wpm`, `pairup.autostart`, `pairup.socketDir`.
+- **Developing it**: `cd editors/vscode && npm install && npm run compile`;
+  commit `out/` (the installer packages it as is).
+
 ## Sandboxes
 
 pairup starts no agents and changes no permissions. Your Claude Code or
@@ -95,7 +125,8 @@ This links `~/.local/bin/pairup`, the neovim package and the `pairup` and
   `agents/rules.md`; it can't use the built-in edit tools;
 - registers the MCP server: `claude mcp add-json -s user pairup …` and an
   `mcp.pairup` entry in `~/.config/opencode/opencode.json`, both with a
-  24-hour tool timeout (a tour stop waits while you read).
+  24-hour tool timeout (a tour stop waits while you read);
+- installs the VS Code extension if `code` is on your PATH.
 
 `pairup install --dry-run` shows what it would do; `pairup install claude` or
 `pairup install opencode` does one. Restart the harness afterwards; for
@@ -107,15 +138,16 @@ python3 (standard library only).
 
 ## Finding the editor
 
-Every neovim with pairup listens on a socket in a shared directory:
-`$PAIRUP_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/pairup`, else `/tmp/pairup-$USER`
-(neovim also reads `vim.g.pairup_socket_dir`). When the agent starts a session,
-`pairup mcp` picks the editor:
+Every neovim and VS Code window with pairup listens on a socket in a shared
+directory: `$PAIRUP_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/pairup`, else
+`/tmp/pairup-$USER` (or `vim.g.pairup_socket_dir` / the `pairup.socketDir`
+setting). When the agent starts a session, `pairup mcp` picks the editor:
 
-1. the free editor in the same herdr tab (or tmux window) as the agent;
-2. otherwise the only free editor open on the project;
-3. otherwise none: the agent tells you to run `:Pairup <id>` in the editor you
-   want (`:Pairup` alone lists the waiting sessions).
+1. the editor whose terminal the agent runs in (`PAIRUP_EDITOR`);
+2. else the free editor in the same herdr tab (or tmux window) as the agent;
+3. else the only free editor open on the project;
+4. else none: the agent tells you to run `:Pairup <id>` (VS Code: "pairup:
+   Attach a waiting session") in the editor you want.
 
 One session per editor at a time. If the editor closes, the session waits for
 `:Pairup <id>` in another one; if the agent's harness exits, the editor says so.
@@ -191,8 +223,10 @@ nvim --headless -u NONE -l tests/test_diff.lua      # diff engine, randomised
 nvim --headless -u NONE -l tests/test_tools.lua     # edit/write/read/interrupt/resume/skip/multi-repo
 nvim --headless -u NONE -l tests/test_tracker.lua   # user changes reach the agent
 nvim --headless -u NONE -l tests/test_tour.lua      # diagram layout, show/next/back/questions, gate, relay, done, end
-python3 tests/test_hub.py                           # pairup mcp <-> real headless neovims: pairing, path checks, edits, relay
-AGENT=opencode MODE=tour tests/e2e.sh               # a real agent (AGENT=claude|opencode, MODE=tour|implement, MODEL=...)
+python3 tests/test_hub.py                           # pairup mcp <-> real headless neovims: pairing, path checks, edits, interrupts, relay
+EDITOR=vscode python3 tests/test_hub.py             # the same against headless VS Code windows
+node editors/vscode/test/pure.js                    # VS Code diff engine; diagram layout identical to neovim's
+AGENT=opencode MODE=tour tests/e2e.sh               # a real agent (AGENT=claude|opencode, MODE=tour|implement, MODEL=..., EDITOR_UNDER_TEST=nvim|vscode)
 ```
 
 `tests/e2e.sh` uses project-local agent config and a private socket directory,

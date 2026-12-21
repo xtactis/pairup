@@ -28,7 +28,7 @@ pairup is not set up: tell the user to run pairup's `install.sh` and restart.
    prompt it gives you. Don't wait for it.
 
 4. Tell the user in two lines where the tour opens (or that they need to run
-   `:Pairup <id>` in their editor), and that they can keep talking to you here.
+   `:Pairup <id>` in neovim, or "pairup: Attach a waiting session" in VS Code), and that they can keep talking to you here.
 
 5. While it runs: if the user tells you something the guide should know, call
    the pairup `relay` tool with the session id. When the subagent finishes,

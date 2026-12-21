@@ -4,8 +4,10 @@
   pairup mcp       the MCP server; your agent harness starts it (see install.sh)
   pairup doctor    check that this environment can reach your editors
   pairup list      editors and sessions on this machine
-  pairup install [claude] [opencode] [--dry-run]
-                   install the pairup subagent and register `pairup mcp`
+  pairup install [claude] [opencode] [vscode] [--dry-run]
+                   install the pairup subagent, register `pairup mcp`, and the
+                   VS Code extension (when `code` is on PATH)
+  pairup vsix [out.vsix]   package the VS Code extension
 
 The MCP server runs wherever the harness runs it, so inside whatever sandbox
 the harness is in. Files are only shown or changed in the editor after this
@@ -197,6 +199,12 @@ def pick_editor(project):
             if e is not choice:
                 e["conn"].close()
         return choice, why
+    # started from an editor's own terminal (VS Code, nvim :terminal): that editor
+    mine = os.environ.get("PAIRUP_EDITOR")
+    if mine:
+        own = [e for e in eds if e.get("socket") == mine]
+        if own and not own[0].get("session"):
+            return done(own[0], "the editor whose terminal this agent runs in")
     if tab:
         same = [e for e in free if e.get("tab") == tab]
         near = [e for e in same if overlaps(e.get("cwd") or "/", project)]
@@ -354,7 +362,8 @@ class Server:
             lines.append("It is open in the user's %s." % where)
         else:
             lines.append("No editor attached yet (%s). Tell the user to run `:Pairup %s` in the neovim they want "
-                         "to use. The subagent waits for that at its first editor step." % (why, sid))
+                         "to use, or \"pairup: Attach a waiting session\" in VS Code. The subagent waits for that at "
+                         "its first editor step." % (why, sid))
         lines += [
             "",
             "Now start the `pairup` subagent in the background (Claude Code: Agent tool, subagent_type \"pairup\", "
@@ -498,7 +507,7 @@ def doctor_report():
     except OSError as e:
         out.append("  writable: NO (%s)" % e)
     out.append("terminal tab: %s" % (terminal_tab() or "unknown (no HERDR_TAB_ID or TMUX_PANE)"))
-    for k in ("PAIRUP_SOCKET_DIR", "XDG_RUNTIME_DIR", "HERDR_TAB_ID", "TMUX_PANE"):
+    for k in ("PAIRUP_EDITOR", "PAIRUP_SOCKET_DIR", "XDG_RUNTIME_DIR", "HERDR_TAB_ID", "TMUX_PANE"):
         out.append("  %s=%s" % (k, os.environ.get(k, "")))
     out.append("cwd: %s" % os.getcwd())
     eds = editors()
@@ -510,7 +519,9 @@ def doctor_report():
         state = e.get("error") or ("attached to session " + e["session"] if e.get("session") else "free")
         tab = e.get("tab")
         same = " (this tab)" if tab and tab == terminal_tab() else ""
-        out.append("editor pid %s: %s, cwd %s, tab %s%s" % (e.get("pid"), state, e.get("cwd"), tab or "?", same))
+        if e.get("socket") and e.get("socket") == os.environ.get("PAIRUP_EDITOR"):
+            same = " (this agent runs in its terminal)"
+        out.append("%s pid %s: %s, cwd %s, tab %s%s" % (e.get("kind", "editor"), e.get("pid"), state, e.get("cwd"), tab or "?", same))
         if e.get("conn"):
             e["conn"].close()
     sessions = sorted(glob.glob(os.path.join(d, "session-*.json")))
@@ -547,7 +558,7 @@ def cmd_install(args):
         rules = f.read()
     _, editor_defs = load_tools()
     names = [d["name"] for d in editor_defs]
-    want = set(a for a in args if not a.startswith("-")) or {"claude", "opencode"}
+    want = set(a for a in args if not a.startswith("-")) or {"claude", "opencode", "vscode"}
     dry = "--dry-run" in args
     cmd = mcp_command()
 
@@ -596,8 +607,63 @@ def cmd_install(args):
             print(("would add" if dry else "added") + " the pairup MCP server to " + conf)
             if not dry:
                 write_json(conf, data)
+    if "vscode" in want and shutil_which("code"):
+        vsix = os.path.join(ROOT, "editors", "vscode", "pairup.vsix")
+        print(("would build and install " if dry else "installing the VS Code extension: ") + vsix)
+        if not dry:
+            build_vsix(vsix)
+            r = subprocess.run(["code", "--install-extension", vsix, "--force"], capture_output=True, text=True)
+            print((r.stdout + r.stderr).strip())
+            print("Reload VS Code windows (Developer: Reload Window) to start the extension there.")
     print("Restart Claude Code to pick up the MCP server and the pairup subagent. For opencode, restart the "
           "background service too (`opencode service restart`): it keeps the config of directories it has seen.")
+
+
+VSIX_TYPES = ('<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+              + "".join('<Default Extension="%s" ContentType="%s"/>' % kv for kv in (
+                  (".json", "application/json"), (".js", "application/javascript"), (".svg", "image/svg+xml"),
+                  (".vsixmanifest", "text/xml"), (".md", "text/markdown"), (".txt", "text/plain")))
+              + "</Types>")
+
+
+def build_vsix(out_path):
+    """Package editors/vscode as a .vsix (a zip with two manifests) without node or vsce."""
+    import zipfile
+    from xml.sax.saxutils import escape
+    ext = os.path.join(ROOT, "editors", "vscode")
+    with open(os.path.join(ext, "package.json")) as f:
+        pkg = json.load(f)
+    if not os.path.exists(os.path.join(ext, "out", "extension.js")):
+        raise SystemExit("editors/vscode/out is missing; build it with `npm install && npm run compile` there")
+    manifest = """<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="%(name)s" Version="%(version)s" Publisher="%(publisher)s" />
+    <DisplayName>%(display)s</DisplayName>
+    <Description xml:space="preserve">%(desc)s</Description>
+    <Categories>Other</Categories>
+    <GalleryFlags>Public</GalleryFlags>
+    <Properties>
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="%(engine)s" />
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace" />
+    </Properties>
+  </Metadata>
+  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
+  <Dependencies/>
+  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" /></Assets>
+</PackageManifest>
+""" % {"name": pkg["name"], "version": pkg["version"], "publisher": pkg["publisher"],
+       "display": escape(pkg.get("displayName", pkg["name"])), "desc": escape(pkg.get("description", "")),
+       "engine": escape(pkg["engines"]["vscode"])}
+    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", VSIX_TYPES)
+        z.writestr("extension.vsixmanifest", manifest)
+        z.write(os.path.join(ext, "package.json"), "extension/package.json")
+        z.write(os.path.join(ROOT, "LICENSE"), "extension/LICENSE.txt")
+        for sub in ("out", "media"):
+            for name in sorted(os.listdir(os.path.join(ext, sub))):
+                z.write(os.path.join(ext, sub, name), "extension/%s/%s" % (sub, name))
+    return out_path
 
 
 def shutil_which(name):
@@ -615,6 +681,8 @@ def main():
         cmd_list()
     elif cmd == "install":
         cmd_install(sys.argv[2:])
+    elif cmd == "vsix":
+        print(build_vsix(sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "editors", "vscode", "pairup.vsix")))
     else:
         print(__doc__.strip())
         sys.exit(0 if cmd in ("-h", "--help", "help") else 2)

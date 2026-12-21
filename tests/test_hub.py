@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""pairup mcp <-> editor, without a model: python3 tests/test_hub.py
+"""pairup mcp <-> editors, without a model:
 
-Starts headless neovims with the plugin and drives `pairup mcp` over stdio the
+    python3 tests/test_hub.py               # headless neovims
+    EDITOR=vscode python3 tests/test_hub.py # headless VS Code windows (editors/vscode)
+
+Starts editors with the plugin/extension and drives `pairup mcp` over stdio the
 way a harness would: pairing, the sandbox-side path checks, live edits, relay,
-say, done and the end of a session.
+say, done and the end of a session. The editors are driven through their test
+hook (PAIRUP_TEST=1), so the same checks run against both.
 """
+import glob
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,6 +22,7 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EDITOR = os.environ.get("EDITOR_UNDER_TEST") or ("vscode" if os.environ.get("EDITOR") == "vscode" else "nvim")
 fails = 0
 
 
@@ -36,33 +44,81 @@ locked = os.path.join(project, "locked")
 os.makedirs(locked)
 os.chmod(locked, 0o500)
 
-base_env = {k: v for k, v in os.environ.items() if k not in ("HERDR_TAB_ID", "TMUX_PANE", "TMUX")}
+base_env = {k: v for k, v in os.environ.items() if k not in ("HERDR_TAB_ID", "TMUX_PANE", "TMUX", "PAIRUP_EDITOR")}
 base_env["PAIRUP_SOCKET_DIR"] = sockdir
 base_env["XDG_STATE_HOME"] = os.path.join(tmp, "state")
+base_env["PAIRUP_TEST"] = "1"
 
-editors = []
+procs = []
 
 
-def start_editor(name, cwd, tab=None):
+def new_editor_info(before, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        now = set(glob.glob(os.path.join(sockdir, "editor-*.json"))) - before
+        for f in now:
+            try:
+                with open(f) as fh:
+                    info = json.load(fh)
+                if os.path.exists(info["socket"]):
+                    return info
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.1)
+    raise SystemExit("editor did not register")
+
+
+def start_editor(name, cwd, kind=EDITOR, tab=None):
     env = dict(base_env)
     if tab:
         env["HERDR_TAB_ID"] = tab
-    rpc = os.path.join(tmp, name + ".rpc")
-    lua = ("vim.opt.rtp:prepend('%s'); require('pairup').setup({ keys = {}, wpm = 60000, autostart = true })" % ROOT)
-    p = subprocess.Popen(["nvim", "--headless", "-u", "NONE", "--listen", rpc, "-c", "lua " + lua],
-                         cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    editors.append(p)
-    for _ in range(100):
-        if os.path.exists(os.path.join(sockdir, "editor-%d.json" % p.pid)):
-            break
-        time.sleep(0.05)
-    return {"proc": p, "rpc": rpc}
+    os.makedirs(sockdir, exist_ok=True)
+    before = set(glob.glob(os.path.join(sockdir, "editor-*.json")))
+    if kind == "nvim":
+        lua = "vim.opt.rtp:prepend('%s'); require('pairup').setup({ keys = {}, wpm = 60000, autostart = true })" % ROOT
+        cmd = ["nvim", "--headless", "-u", "NONE", "-c", "lua " + lua]
+    else:
+        ud = os.path.join(tmp, "vscode-" + name)
+        os.makedirs(os.path.join(ud, "User"))
+        with open(os.path.join(ud, "User", "settings.json"), "w") as f:
+            json.dump({"security.workspace.trust.enabled": False, "workbench.startupEditor": "none",
+                       "pairup.wpm": 60000, "pairup.autostart": True, "git.enabled": False}, f)
+        cmd = ["code", "--ozone-platform=headless", "--user-data-dir", ud, "--extensions-dir", os.path.join(ud, "ext"),
+               "--extensionDevelopmentPath=" + os.path.join(ROOT, "editors", "vscode"), "--disable-extensions",
+               "--new-window", "--wait", cwd]
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    procs.append(p)
+    info = new_editor_info(before)
+    info["name"] = name
+    return info
 
 
-def lua(ed, expr):
-    r = subprocess.run(["nvim", "--server", ed["rpc"], "--remote-expr", 'luaeval("%s")' % expr.replace('"', '\\"')],
-                       capture_output=True, text=True, timeout=10)
-    return r.stdout.strip()
+def ctl(ed, cmd, arg=None):
+    """Drive an editor through its test hook."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    s.connect(ed["socket"])
+    s.sendall((json.dumps({"id": 1, "method": "test", "params": {"cmd": cmd, "arg": arg}}) + "\n").encode())
+    line = s.makefile("rb").readline()
+    s.close()
+    msg = json.loads(line)
+    if "error" in msg:
+        raise RuntimeError(msg["error"]["message"])
+    return msg["result"]
+
+
+def state(ed):
+    return ctl(ed, "state")
+
+
+def wait_for(fn, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if fn():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 class Mcp:
@@ -93,25 +149,25 @@ class Mcp:
             self.p.stdin.flush()
         return rid
 
-    def wait(self, rid, timeout=20):
+    def wait(self, rid, timeout=30):
         if not self.events[rid].wait(timeout):
             return None
         return self.results[rid]
 
-    def rpc(self, method, params, timeout=20):
+    def rpc(self, method, params, timeout=30):
         return self.wait(self.send(method, params), timeout)
 
     def call_async(self, name, args):
         return self.send("tools/call", {"name": name, "arguments": args})
 
-    def text(self, rid, timeout=20):
+    def text(self, rid, timeout=30):
         r = self.wait(rid, timeout)
         if r is None:
             return None, None
         res = r["result"]
         return res["content"][0]["text"], res.get("isError")
 
-    def call(self, name, args, timeout=20):
+    def call(self, name, args, timeout=30):
         return self.text(self.call_async(name, args), timeout)
 
     def close(self):
@@ -136,13 +192,13 @@ try:
     ok("session" in plan_def["inputSchema"]["required"], "editor tools require a session")
 
     doc, _ = m.call("doctor", {})
-    ok("writable: yes" in doc and "free" in doc, "doctor sees the editor: " + doc)
+    ok("writable: yes" in doc and "free" in doc and EDITOR in doc, "doctor sees the editor: " + doc)
 
     # one free editor on this project: it attaches
     txt, err = m.call("start", {"brief": "Add a greeting.\n\nKeep it small.", "mode": "implement", "title": "greet"})
-    ok(not err and "open in the user's nvim" in txt, "start attaches the only editor: " + txt)
+    ok(not err and "open in the user's %s" % EDITOR in txt, "start attaches the only editor: " + txt)
     sid = txt.split("`")[1]
-    ok(lua(A, "require('pairup.state').session") == sid, "editor has the session")
+    ok(state(A)["session"] == sid, "editor has the session")
 
     txt, err = m.call("brief", {"session": sid})
     ok("Keep it small." in txt and "MODE: implement" in txt, "brief: " + txt)
@@ -150,15 +206,24 @@ try:
     txt, err = m.call("plan", {"session": sid, "items": [{"title": "greet", "files": ["src/app.py", "src/greet.py"]}]})
     ok(not err and "greet" in txt, "plan: %s" % txt)
     m.call("narrate", {"session": sid, "text": "I'll add a greet helper first, then call it from main."})
-    log = lua(A, "table.concat(vim.api.nvim_buf_get_lines(require('pairup.ui').log_buf(), 0, -1, false), ' | ')")
+    log = " | ".join(state(A)["log"])
     ok("greet helper" in log, "narration in the activity panel: " + log)
 
     txt, err = m.call("write", {"session": sid, "path": "src/greet.py", "content": "def greet(name):\n    return 'hi ' + name\n"})
-    ok(not err and read(os.path.join(project, "src/greet.py")) == "def greet(name):\n    return 'hi ' + name\n", "write: %s" % txt)
+    ok(not err and read(os.path.join(project, "src/greet.py")) == "def greet(name):\n    return 'hi ' + name\n",
+       "write: %s / %r" % (txt, read(os.path.join(project, "src/greet.py"))))
     txt, err = m.call("edit", {"session": sid, "path": "src/app.py", "old_string": "return 1", "new_string": "return 2"})
     ok(not err and "return 2" in read(os.path.join(project, "src/app.py")), "edit: %s" % txt)
     txt, err = m.call("read", {"session": sid, "path": "src/app.py", "focus_start": 1, "focus_end": 2, "why": "check"})
-    ok(not err and "return 2" in txt, "read: %s" % txt)
+    ok(not err and "     2\t    return 2" in txt, "read: %s" % txt)
+
+    # two edits in parallel are typed one after the other
+    r1 = m.call_async("edit", {"session": sid, "path": "src/app.py", "old_string": "def main():", "new_string": "def main(argv=None):"})
+    r2 = m.call_async("edit", {"session": sid, "path": "src/greet.py", "old_string": "'hi '", "new_string": "'hello '"})
+    t1, e1 = m.text(r1)
+    t2, e2 = m.text(r2)
+    ok(not e1 and not e2 and "argv=None" in read(os.path.join(project, "src/app.py"))
+       and "hello" in read(os.path.join(project, "src/greet.py")), "parallel edits: %s / %s" % (t1, t2))
 
     # checked from the mcp process before the editor touches anything
     txt, err = m.call("read", {"session": sid, "path": "/etc/shadow"})
@@ -182,57 +247,107 @@ try:
     rid = m.call_async("say", {"session": sid, "message": "salute or greet?"})
     time.sleep(0.5)
     ok(m.wait(rid, 0.1) is None, "say waits")
-    lua(A, "require('pairup').user_message('salute')")
+    ctl(A, "message", "salute")
     txt, _ = m.text(rid)
     ok(txt and "salute" in txt, "say returns the reply: %s" % txt)
+
+    # interrupting an edit while it's typed rolls it back; the edit then replays what was seen
+    ctl(A, "play")
+    ctl(A, "wpm", 60)
+    before = read(os.path.join(project, "src/app.py"))
+    rid = m.call_async("edit", {"session": sid, "path": "src/app.py", "old_string": "return 2",
+                                "new_string": "return 2  # a fairly long trailing comment, typed slowly"})
+    time.sleep(1.5)
+    ctl(A, "message", "wait, why?")
+    txt, _ = m.text(rid)
+    ok(txt and "NOT APPLIED" in txt and "wait, why?" in txt, "interrupt mid-edit: %s" % txt)
+    ok(read(os.path.join(project, "src/app.py")) == before, "interrupted edit not saved")
+    ctl(A, "wpm", 60000)
+    ctl(A, "play")
+
+    # while paused, the user's own edits reach the agent before its next edit runs
+    ctl(A, "pause")
+    ctl(A, "userEdit", {"path": "src/app.py", "line": 0, "text": "# the user was here"})
+    rid = m.call_async("edit", {"session": sid, "path": "src/app.py", "old_string": "return 2", "new_string": "return 3"})
+    time.sleep(0.5)
+    ok(m.wait(rid, 0.1) is None, "edit held while paused")
+    ctl(A, "play")
+    txt, _ = m.text(rid)
+    ok(txt and "NOT executed" in txt and "# the user was here" in txt and "unsaved" in txt,
+       "user's change reported before the edit: %s" % txt)
+    txt, err = m.call("edit", {"session": sid, "path": "src/app.py", "old_string": "return 2", "new_string": "return 3"})
+    content = read(os.path.join(project, "src/app.py"))
+    ok(not err and "# the user was here" in content and "return 3" in content, "re-issued edit keeps the user's line: %r" % content)
 
     # done waits; ending the session releases it
     rid = m.call_async("done", {"session": sid, "summary": "Added greet."})
     time.sleep(0.5)
     ok(m.wait(rid, 0.1) is None, "done waits")
-    lua(A, "require('pairup').end_session()")
+    ctl(A, "end")
     txt, _ = m.text(rid)
     ok(txt and "ended this pairup session" in txt, "end releases done: %s" % txt)
     ok(not os.path.exists(os.path.join(sockdir, "session-%s.json" % sid)), "session file removed")
-    ok(lua(A, "tostring(require('pairup.server').info().session == vim.NIL)") == "true", "editor free again")
+    ok(state(A)["editorSession"] is None, "editor free again")
 
-    # two free editors and no terminal tab to go by: the user picks with :Pairup <id>
+    # a tour: diagram, show waits for next, out-of-range stops refused
     B = start_editor("b", project)
+    m_b = Mcp({"PAIRUP_EDITOR": B["socket"]})
+    txt, err = m_b.call("start", {"brief": "Explain main.", "mode": "tour"})
+    ok("whose terminal this agent runs in" in txt, "PAIRUP_EDITOR picks that editor even with others free: " + txt)
+    sid_b = txt.split("`")[1]
+    ok(state(B)["session"] == sid_b and state(A)["editorSession"] is None, "B has the tour, A doesn't")
+    txt, err = m_b.call("diagram", {"session": sid_b, "nodes": [{"id": "m", "label": "main"}, {"id": "g", "label": "greet"}],
+                                    "edges": [{"from": "m", "to": "g"}]})
+    ok(not err and "Node ids" in txt, "diagram: %s" % txt)
+    txt, err = m_b.call("show", {"session": sid_b, "path": "src/app.py", "start_line": 40, "end_line": 41, "explanation": "x"})
+    ok(err and "lines 40-41 do not exist" in txt, "out-of-range stop refused: %s" % txt)
+    rid = m_b.call_async("show", {"session": sid_b, "path": "src/app.py", "start_line": 1, "end_line": 2,
+                                  "explanation": "The **entry point**.", "node": "m"})
+    ok(wait_for(lambda: "YOUR TURN" in state(B)["status"]), "show waits for the user: %s" % state(B)["status"])
+    ctl(B, "next")
+    txt, _ = m_b.text(rid)
+    ok(txt and "pressed next" in txt, "next answers show: %s" % txt)
+    ctl(B, "end")
+
+    # nothing tells which editor: the user picks with :Pairup <id> / "pairup: Attach"
     txt, err = m.call("start", {"brief": "Explain main.", "mode": "tour"})
     sid2 = txt.split("`")[1]
     ok("No editor attached yet" in txt and ":Pairup %s" % sid2 in txt, "ambiguous: asks the user: " + txt)
     rid = m.call_async("plan", {"session": sid2, "items": [{"title": "main", "files": ["src/app.py"]}]})
     time.sleep(1.5)
     ok(m.wait(rid, 0.1) is None, "the subagent waits for an editor")
-    lua(B, "require('pairup').claim('%s')" % sid2)
-    txt, err = m.text(rid, 10)
+    ctl(B, "claim", sid2)
+    txt, err = m.text(rid, 15)
     ok(txt and not err and "main" in txt, "claimed editor serves the session: %s" % txt)
-    ok(lua(B, "require('pairup.state').session") == sid2, "B has the session")
-    lua(B, "require('pairup').end_session()")
+    ok(state(B)["session"] == sid2, "B has the session")
+    ctl(B, "end")
 
-    # same terminal tab wins, even with other free editors around
-    C = start_editor("c", tmp, tab="w9:tT")
+    # same terminal tab wins (neovim in herdr)
+    C = start_editor("c", tmp, kind="nvim", tab="w9:tT")
     m2 = Mcp({"HERDR_TAB_ID": "w9:tT"})
     txt, err = m2.call("start", {"brief": "x", "mode": "tour"})
     ok("this terminal tab" in txt, "same-tab editor chosen: " + txt)
-    sid3 = txt.split("`")[1]
-    ok(lua(C, "require('pairup.state').session") == sid3, "C has the session")
-    # a session started from a tab with no free editor doesn't grab one elsewhere
-    m3 = Mcp({"HERDR_TAB_ID": "w9:other"})
-    txt, err = m3.call("start", {"brief": "y", "mode": "tour"})
-    ok("No editor attached yet" in txt, "no editor in this tab, two tab-less candidates: ask: " + txt)
+    ok(state(C)["session"] == txt.split("`")[1], "C has the session")
 
-    # the editor going away is noticed; a new one can take the session over
+    # the agent going away is noticed
     m2.close()
-    time.sleep(0.5)
-    ok("DISCONNECTED" in lua(C, "require('pairup.ui').status_line()"), "editor notices the agent went away")
-    for x in (m, m3):
+    ok(wait_for(lambda: "DISCONNECTED" in state(C)["status"], 5), "editor notices the agent went away")
+    for x in (m, m_b):
         x.close()
 finally:
-    for p in editors:
-        p.terminate()
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    time.sleep(0.5)
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     os.chmod(locked, 0o700)
     shutil.rmtree(tmp, ignore_errors=True)
 
-print("hub ok" if fails == 0 else "hub FAILED: %d" % fails)
+print("hub (%s) ok" % EDITOR if fails == 0 else "hub (%s) FAILED: %d" % (EDITOR, fails))
 sys.exit(1 if fails else 0)

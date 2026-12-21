@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end with a real agent: a tiny notes app, a headless editor playing the
 # user (tests/e2e.lua), and the main agent asked to use a pairup skill.
-#   AGENT=claude|opencode  MODE=tour|implement  [MODEL=...]  tests/e2e.sh [workdir]
+#   AGENT=claude|opencode  MODE=tour|implement  [MODEL=...]  [EDITOR_UNDER_TEST=nvim|vscode]  tests/e2e.sh [workdir]
 # Uses project-local config and a private socket dir: your own setup is untouched.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -112,8 +112,20 @@ ASK="${ASK:-$default_ask}"
 
 # the editor, playing the user
 [ "$AGENT" = opencode ] && [ "$MODE" = implement ] && export E2E_EXPECT_RELAY=1
-nvim --headless -u NONE -l "$here/tests/e2e.lua" > "$work/nvim.log" 2>&1 &
-nvim_pid=$!
+if [ "${EDITOR_UNDER_TEST:-nvim}" = vscode ]; then
+  ud="$work/.vscode-profile"
+  mkdir -p "$ud/User"
+  echo '{"security.workspace.trust.enabled": false, "workbench.startupEditor": "none", "pairup.wpm": 3000, "pairup.autostart": true}' > "$ud/User/settings.json"
+  printf '.vscode-profile/\n' >> .git/info/exclude
+  PAIRUP_TEST=1 setsid code --ozone-platform=headless --user-data-dir "$ud" --extensions-dir "$ud/ext" \
+    --extensionDevelopmentPath="$here/editors/vscode" --disable-extensions --new-window --wait "$work" >/dev/null 2>&1 &
+  code_pid=$!
+  python3 "$here/tests/e2e_drive.py" "$PAIRUP_SOCKET_DIR" "$E2E_MARKS" > "$work/nvim.log" 2>&1 &
+  nvim_pid=$!
+else
+  nvim --headless -u NONE -l "$here/tests/e2e.lua" > "$work/nvim.log" 2>&1 &
+  nvim_pid=$!
+fi
 for _ in $(seq 100); do [ -e "$E2E_MARKS/editor-ready" ] && break; sleep 0.1; done
 
 agent_log="$work/agent.log"
@@ -153,6 +165,7 @@ fi
 echo "--- main agent finished its turn; waiting for the editor"
 for _ in $(seq 900); do [ -e "$E2E_MARKS/editor-done" ] && break; kill -0 $nvim_pid 2>/dev/null || break; sleep 1; done
 kill $nvim_pid 2>/dev/null || true
+[ -n "${code_pid:-}" ] && kill -9 -- -$code_pid 2>/dev/null || true
 [ -n "${run_pid:-}" ] && kill $run_pid 2>/dev/null || true
 cat "$work/nvim.log"
 echo "--- git status"

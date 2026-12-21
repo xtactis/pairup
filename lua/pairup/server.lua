@@ -110,6 +110,8 @@ function M.start()
       end
     end)
   end)
+  -- an agent started in this editor's :terminal pairs with this editor
+  vim.env.PAIRUP_EDITOR = sock_path
   data = {
     kind = 'nvim', pid = pid, socket = sock_path, cwd = vim.fn.getcwd(-1, -1), tab = tab(), session = vim.NIL,
   }

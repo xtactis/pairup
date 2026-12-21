@@ -55,7 +55,15 @@ end
 function M.file_buf(path)
   local buf = vim.fn.bufadd(path)
   vim.bo[buf].buflisted = true
-  if not vim.api.nvim_buf_is_loaded(buf) then vim.fn.bufload(buf) end
+  if not vim.api.nvim_buf_is_loaded(buf) then
+    -- another editor may have the file open (swap file): open it anyway instead of
+    -- failing with E325; the change tracker catches edits made elsewhere
+    local sm = vim.o.shortmess
+    vim.o.shortmess = sm .. 'A'
+    local ok, err = pcall(vim.fn.bufload, buf)
+    vim.o.shortmess = sm
+    if not ok then error(err, 0) end
+  end
   return buf
 end
 

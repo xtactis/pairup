@@ -484,6 +484,30 @@ local function serve_handlers()
     if p.session ~= S.session then return respond(nil, 'session ' .. tostring(p.session) .. ' is not in this editor') end
     respond({ text = status_text() })
   end
+  if vim.env.PAIRUP_TEST == '1' then
+    -- test hook (tests/test_hub.py): drive the session like a user would
+    H.test = function(p, respond)
+      local a = p.arg
+      if p.cmd == 'state' then
+        local log = vim.api.nvim_buf_get_lines(ui.log_buf(), 0, -1, false)
+        return respond({ session = S.session or vim.NIL, mode = S.mode, status = ui.status_line(), stops = #S.stops,
+          log = log, editorSession = server.info().session })
+      elseif p.cmd == 'message' then M.user_message(a)
+      elseif p.cmd == 'end' then M.end_session()
+      elseif p.cmd == 'next' then M.next()
+      elseif p.cmd == 'play' then M.play()
+      elseif p.cmd == 'claim' then M.claim(a)
+      elseif p.cmd == 'pause' then M.pause()
+      elseif p.cmd == 'continue' then M.continue()
+      elseif p.cmd == 'wpm' then S.wpm = tonumber(a)
+      elseif p.cmd == 'userEdit' then
+        -- the user types a line into a file (unsaved)
+        local b = U.file_buf(U.abspath(a.path))
+        vim.api.nvim_buf_set_lines(b, a.line, a.line, false, { a.text })
+      else return respond(nil, 'unknown test command ' .. tostring(p.cmd)) end
+      respond({ ok = true })
+    end
+  end
   server.on_disconnect = function(conn)
     if not (S.session and conn.sessions[S.session]) then return end
     S.links = S.links - 1
