@@ -69,7 +69,9 @@ quietly, then:
   automatically: in neovim with rounded box-drawing characters (the stop you're
   on is filled in, visited boxes get a green border), in VS Code as an SVG
   drawing in the side panel (the current box and its arrows are highlighted,
-  visited boxes get a ✓). Click a box, or `<CR>` on it in neovim, to go to its
+  visited boxes get a ✓; zoom with the −/+/Fit buttons or Ctrl+scroll, drag
+  to pan, and ⤢ or `Ctrl+Alt+P D` opens it full size in an editor tab that
+  follows the tour too). Click a box, or `<CR>` on it in neovim, to go to its
   stop;
 - lists the **outline** of the tour;
 - takes you to one **stop** at a time: the file, with the important lines

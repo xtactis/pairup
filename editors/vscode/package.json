@@ -5,76 +5,213 @@
   "version": "0.3.0",
   "publisher": "pairup",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/xtactis/pairup" },
-  "engines": { "vscode": "^1.90.0" },
-  "extensionKind": ["workspace"],
-  "categories": ["Other"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xtactis/pairup"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "Other"
+  ],
   "main": "./out/extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [{ "id": "pairup", "title": "pairup", "icon": "media/icon.svg" }]
+      "activitybar": [
+        {
+          "id": "pairup",
+          "title": "pairup",
+          "icon": "media/icon.svg"
+        }
+      ]
     },
     "views": {
-      "pairup": [{ "type": "webview", "id": "pairup.panel", "name": "Session" }]
+      "pairup": [
+        {
+          "type": "webview",
+          "id": "pairup.panel",
+          "name": "Session"
+        }
+      ]
     },
     "commands": [
-      { "command": "pairup.attach", "title": "pairup: Attach a waiting session" },
-      { "command": "pairup.toggle", "title": "pairup: Play / pause" },
-      { "command": "pairup.ask", "title": "pairup: Pause and chat with the agent (about the selection, if any)" },
-      { "command": "pairup.askSelection", "title": "Ask pairup about the selection" },
-      { "command": "pairup.detach", "title": "pairup: Drop the attached code from the next message" },
-      { "command": "pairup.continue", "title": "pairup: Continue" },
-      { "command": "pairup.next", "title": "pairup: Next stop" },
-      { "command": "pairup.prev", "title": "pairup: Previous stop" },
-      { "command": "pairup.mode", "title": "pairup: Switch tour / implement mode" },
-      { "command": "pairup.skip", "title": "pairup: Finish the current edit instantly" },
-      { "command": "pairup.faster", "title": "pairup: Type faster" },
-      { "command": "pairup.normalSpeed", "title": "pairup: Normal typing speed" },
-      { "command": "pairup.brief", "title": "pairup: Show the brief" },
-      { "command": "pairup.decisions", "title": "pairup: Show the decision log" },
-      { "command": "pairup.end", "title": "pairup: End the session" }
+      {
+        "command": "pairup.attach",
+        "title": "pairup: Attach a waiting session"
+      },
+      {
+        "command": "pairup.toggle",
+        "title": "pairup: Play / pause"
+      },
+      {
+        "command": "pairup.ask",
+        "title": "pairup: Pause and chat with the agent (about the selection, if any)"
+      },
+      {
+        "command": "pairup.askSelection",
+        "title": "Ask pairup about the selection"
+      },
+      {
+        "command": "pairup.detach",
+        "title": "pairup: Drop the attached code from the next message"
+      },
+      {
+        "command": "pairup.continue",
+        "title": "pairup: Continue"
+      },
+      {
+        "command": "pairup.next",
+        "title": "pairup: Next stop"
+      },
+      {
+        "command": "pairup.prev",
+        "title": "pairup: Previous stop"
+      },
+      {
+        "command": "pairup.mode",
+        "title": "pairup: Switch tour / implement mode"
+      },
+      {
+        "command": "pairup.skip",
+        "title": "pairup: Finish the current edit instantly"
+      },
+      {
+        "command": "pairup.faster",
+        "title": "pairup: Type faster"
+      },
+      {
+        "command": "pairup.normalSpeed",
+        "title": "pairup: Normal typing speed"
+      },
+      {
+        "command": "pairup.brief",
+        "title": "pairup: Show the brief"
+      },
+      {
+        "command": "pairup.decisions",
+        "title": "pairup: Show the decision log"
+      },
+      {
+        "command": "pairup.end",
+        "title": "pairup: End the session"
+      },
+      {
+        "command": "pairup.diagram",
+        "title": "pairup: Open the diagram in an editor tab"
+      }
     ],
     "menus": {
       "editor/context": [
-        { "command": "pairup.askSelection", "when": "editorHasSelection", "group": "navigation@99" }
+        {
+          "command": "pairup.askSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@99"
+        }
       ]
     },
     "keybindings": [
-      { "command": "pairup.toggle", "key": "ctrl+alt+p p", "mac": "cmd+alt+p p" },
-      { "command": "pairup.ask", "key": "ctrl+alt+p a", "mac": "cmd+alt+p a" },
-      { "command": "pairup.continue", "key": "ctrl+alt+p c", "mac": "cmd+alt+p c" },
-      { "command": "pairup.next", "key": "ctrl+alt+p n", "mac": "cmd+alt+p n" },
-      { "command": "pairup.prev", "key": "ctrl+alt+p shift+n", "mac": "cmd+alt+p shift+n" },
-      { "command": "pairup.mode", "key": "ctrl+alt+p i", "mac": "cmd+alt+p i" },
-      { "command": "pairup.skip", "key": "ctrl+alt+p s", "mac": "cmd+alt+p s" },
-      { "command": "pairup.faster", "key": "ctrl+alt+p f", "mac": "cmd+alt+p f" },
-      { "command": "pairup.normalSpeed", "key": "ctrl+alt+p shift+f", "mac": "cmd+alt+p shift+f" },
-      { "command": "pairup.brief", "key": "ctrl+alt+p b", "mac": "cmd+alt+p b" },
-      { "command": "pairup.end", "key": "ctrl+alt+p x", "mac": "cmd+alt+p x" }
+      {
+        "command": "pairup.toggle",
+        "key": "ctrl+alt+p p",
+        "mac": "cmd+alt+p p"
+      },
+      {
+        "command": "pairup.ask",
+        "key": "ctrl+alt+p a",
+        "mac": "cmd+alt+p a"
+      },
+      {
+        "command": "pairup.continue",
+        "key": "ctrl+alt+p c",
+        "mac": "cmd+alt+p c"
+      },
+      {
+        "command": "pairup.next",
+        "key": "ctrl+alt+p n",
+        "mac": "cmd+alt+p n"
+      },
+      {
+        "command": "pairup.prev",
+        "key": "ctrl+alt+p shift+n",
+        "mac": "cmd+alt+p shift+n"
+      },
+      {
+        "command": "pairup.mode",
+        "key": "ctrl+alt+p i",
+        "mac": "cmd+alt+p i"
+      },
+      {
+        "command": "pairup.skip",
+        "key": "ctrl+alt+p s",
+        "mac": "cmd+alt+p s"
+      },
+      {
+        "command": "pairup.faster",
+        "key": "ctrl+alt+p f",
+        "mac": "cmd+alt+p f"
+      },
+      {
+        "command": "pairup.normalSpeed",
+        "key": "ctrl+alt+p shift+f",
+        "mac": "cmd+alt+p shift+f"
+      },
+      {
+        "command": "pairup.brief",
+        "key": "ctrl+alt+p b",
+        "mac": "cmd+alt+p b"
+      },
+      {
+        "command": "pairup.end",
+        "key": "ctrl+alt+p x",
+        "mac": "cmd+alt+p x"
+      },
+      {
+        "command": "pairup.diagram",
+        "key": "ctrl+alt+p d",
+        "mac": "cmd+alt+p d"
+      }
     ],
     "configuration": {
       "title": "pairup",
       "properties": {
-        "pairup.wpm": { "type": "number", "default": 100, "description": "Typing speed in words per minute." },
+        "pairup.wpm": {
+          "type": "number",
+          "default": 100,
+          "description": "Typing speed in words per minute."
+        },
         "pairup.autostart": {
-          "type": ["boolean", "null"], "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null,
           "description": "Start sessions without waiting for play. Default: tours start right away, implementations wait for play."
         },
         "pairup.notify": {
-          "type": "boolean", "default": true,
+          "type": "boolean",
+          "default": true,
           "description": "Show a message when it is your turn (a tour stop is waiting for next, the agent asked something, it is done) and when the agent has gone quiet."
         },
         "pairup.notifyAfter": {
-          "type": "number", "default": 15,
+          "type": "number",
+          "default": 15,
           "description": "Seconds a tour stop waits for you before it shows a message (asking and finishing show one at once; a stop shows one at once when the window is not in front)."
         },
         "pairup.quietMinutes": {
-          "type": "number", "default": 10,
+          "type": "number",
+          "default": 10,
           "description": "Warn when the agent has made no call for this many minutes although it should be working (0 = off)."
         },
         "pairup.socketDir": {
-          "type": "string", "default": "",
+          "type": "string",
+          "default": "",
           "description": "Where editors and `pairup mcp` meet. Default: $PAIRUP_SOCKET_DIR, else $XDG_RUNTIME_DIR/pairup, else /tmp/pairup-$USER. Must match what the agent's MCP server sees."
         }
       }

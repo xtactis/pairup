@@ -1,12 +1,23 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Panel = void 0;
+exports.templates = exports.Panel = void 0;
 // The pairup side panel: status, tour notes + diagram, plan, activity and chat.
 const vscode = require("vscode");
 const core_1 = require("./core");
 const state_1 = require("./state");
 const diagramIds = new WeakMap();
 let nextDiagramId = 1;
+function diagramState() {
+    if (!state_1.S.diagram)
+        return null;
+    const st = state_1.S.stops[state_1.S.stopView ?? state_1.S.stops.length - 1];
+    return {
+        id: diagramIds.get(state_1.S.diagram.render) ?? (diagramIds.set(state_1.S.diagram.render, nextDiagramId), nextDiagramId++),
+        title: state_1.S.diagram.spec.title || '', width: state_1.S.diagram.render.width, height: state_1.S.diagram.render.height,
+        boxes: state_1.S.diagram.render.boxes, edges: state_1.S.diagram.render.edges,
+        current: st?.node || null, seen: [...new Set(state_1.S.stops.map((x) => x.node).filter(Boolean))],
+    };
+}
 class Panel {
     p;
     view;
@@ -42,7 +53,22 @@ class Panel {
         this.pending = true;
         setTimeout(() => { this.pending = false; this.post().catch(() => { }); }, 30);
     }
+    tab;
+    /** The diagram in an editor tab, big, with the same zoom/pan; follows the tour like the side panel. */
+    openDiagram() {
+        if (!state_1.S.diagram)
+            return void vscode.window.showInformationMessage('pairup: there is no diagram yet');
+        if (this.tab)
+            return this.tab.reveal(vscode.ViewColumn.Beside, true);
+        this.tab = vscode.window.createWebviewPanel('pairup.diagram', 'pairup diagram', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, retainContextWhenHidden: true });
+        this.tab.webview.html = DIAGRAM_HTML;
+        this.tab.webview.onDidReceiveMessage((m) => { if (m.type === 'node')
+            this.p.selectNode(String(m.id)); });
+        this.tab.onDidDispose(() => { this.tab = undefined; });
+        this.tab.webview.postMessage({ type: 'state', state: { diagram: diagramState() } });
+    }
     async post() {
+        this.tab?.webview.postMessage({ type: 'state', state: { diagram: diagramState() } });
         if (!this.view)
             return;
         const i = state_1.S.stopView ?? state_1.S.stops.length - 1;
@@ -58,7 +84,6 @@ class Panel {
                 hint: !live ? 'an earlier stop: next goes forward again' : state_1.S.showWaiter ? 'next when you are done · back · ask' : '',
             };
         }
-        const seen = [...new Set(state_1.S.stops.map((x) => x.node).filter(Boolean))];
         const state = {
             session: state_1.S.session || null, title: state_1.S.title, mode: state_1.S.mode, status: this.p.statusLine(),
             playing: state_1.S.playing, waiting: !!state_1.S.showWaiter, finished: state_1.S.finished, ended: state_1.S.ended,
@@ -69,12 +94,7 @@ class Panel {
             notes,
             attachment: state_1.S.attachment ? { label: `${state_1.S.attachment.rel}:${state_1.S.attachment.s}-${state_1.S.attachment.e}`, lines: state_1.S.attachment.text.split('\n').length,
                 preview: state_1.S.attachment.text.split('\n').slice(0, 6).join('\n') } : null,
-            diagram: state_1.S.diagram ? {
-                id: diagramIds.get(state_1.S.diagram.render) ?? (diagramIds.set(state_1.S.diagram.render, nextDiagramId), nextDiagramId++),
-                title: state_1.S.diagram.spec.title || '', width: state_1.S.diagram.render.width, height: state_1.S.diagram.render.height,
-                boxes: state_1.S.diagram.render.boxes, edges: state_1.S.diagram.render.edges,
-                current: st?.node || null, seen,
-            } : null,
+            diagram: diagramState(),
         };
         await this.view.webview.postMessage({ type: 'state', state });
         if (this.focusChatNext) {
@@ -94,44 +114,22 @@ class Panel {
                 prev: () => p.prev(), skip: () => p.skip(), faster: () => p.faster(), normal: () => p.normalSpeed(),
                 mode: () => p.switchMode(), brief: () => p.brief(), end: () => p.endSession(), attach: () => p.claim(),
                 detach: () => p.detach(),
-                decisions: () => p.decisions(),
+                decisions: () => p.decisions(), diagram: () => this.openDiagram(),
             };
             cmds[m.cmd]?.();
         }
     }
 }
 exports.Panel = Panel;
-const HTML = /* html */ `<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
-<style>
-  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px 8px; }
-  h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--vscode-descriptionForeground); margin: 14px 0 6px; }
-  .status { font-weight: 600; margin: 8px 0 6px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 4px; }
-  button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none;
-    padding: 3px 8px; border-radius: 2px; cursor: pointer; font-size: 12px; }
-  button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-  button:hover { filter: brightness(1.15); }
-  .muted { color: var(--vscode-descriptionForeground); }
-  .plan div { padding: 1px 0; }
-  .plan .active { color: var(--vscode-textLink-foreground); }
-  .plan .done { color: var(--vscode-descriptionForeground); }
-  .files { color: var(--vscode-descriptionForeground); font-size: 11px; padding-left: 18px; }
-  .warn { color: var(--vscode-editorWarning-foreground); }
-  #log { max-height: 34vh; overflow-y: auto; font-size: 12px; border-left: 2px solid var(--vscode-panel-border); padding-left: 6px; }
-  #log div { padding: 1px 0; white-space: pre-wrap; }
-  #log .narration { color: var(--vscode-foreground); padding: 4px 0; }
-  #log .tool { color: var(--vscode-descriptionForeground); }
-  #log .user { color: var(--vscode-terminal-ansiGreen); }
-  #log .decision { color: var(--vscode-terminal-ansiMagenta); }
-  #log .active { color: var(--vscode-textLink-foreground); }
-  #log .edit { color: var(--vscode-gitDecoration-addedResourceForeground); }
-  .notes { border: 1px solid var(--vscode-panel-border); border-radius: 3px; padding: 4px 10px; }
-  .notes code { font-family: var(--vscode-editor-font-family); }
-  .loc { font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); }
-  .dg { overflow-x: auto; }
-  .dg svg { display: block; max-width: 100%; height: auto; font-family: var(--vscode-font-family); }
+const DIAGRAM_CSS = /* css */ `
+  .dgtools { display: flex; align-items: center; gap: 4px; margin: 0 0 4px; }
+  .dgtools button { padding: 1px 7px; }
+  .dgtools .zoom { font-size: 11px; color: var(--vscode-descriptionForeground); min-width: 3.2em; text-align: center; }
+  .dgtools .grow { flex: 1; }
+  .dgview { overflow: auto; cursor: grab; border: 1px solid var(--vscode-panel-border); border-radius: 3px;
+    max-height: var(--dg-max-height, 55vh); user-select: none; -webkit-user-select: none; }
+  .dgview.panning { cursor: grabbing; }
+  .dg svg { display: block; font-family: var(--vscode-font-family); }
   .dg .node { cursor: pointer; }
   .dg .node rect { fill: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
     stroke: var(--vscode-widget-border, var(--vscode-contrastBorder, rgba(128,128,128,.45))); stroke-width: 1.2;
@@ -144,7 +142,7 @@ const HTML = /* html */ `<!DOCTYPE html>
   .dg .node .tick { opacity: 0; transition: opacity .25s; }
   .dg .node.seen .tick { opacity: 1; }
   .dg .tick circle { fill: var(--vscode-testing-iconPassed, #3fb950); }
-  .dg .tick path { stroke: var(--vscode-sideBar-background, #fff); stroke-width: 1.6; fill: none; }
+  .dg .tick path { stroke: var(--dg-bg, var(--vscode-sideBar-background, #fff)); stroke-width: 1.6; fill: none; }
   .dg .node.cur rect { fill: var(--vscode-button-background); stroke: var(--vscode-focusBorder); stroke-width: 2; }
   .dg .node.cur text { fill: var(--vscode-button-foreground); }
   .dg .node.cur text.detail { fill: var(--vscode-button-foreground); opacity: .8; }
@@ -155,55 +153,9 @@ const HTML = /* html */ `<!DOCTYPE html>
   .dg marker path { fill: var(--vscode-descriptionForeground); }
   .dg marker.hot path { fill: var(--vscode-focusBorder); }
   .dg .elabel { fill: var(--vscode-descriptionForeground); font-size: 10.5px; font-style: italic;
-    paint-order: stroke; stroke: var(--vscode-sideBar-background, #1e1e1e); stroke-width: 4px; stroke-linejoin: round; }
-  #chatlog { max-height: 30vh; overflow-y: auto; }
-  .msg { margin: 6px 0; }
-  .msg .who { font-size: 11px; font-weight: 600; }
-  .msg.you .who { color: var(--vscode-terminal-ansiGreen); }
-  .msg.system { color: var(--vscode-descriptionForeground); font-size: 12px; }
-  .msg p { margin: 2px 0; }
-  .attach { border-left: 2px solid var(--vscode-textLink-foreground); padding: 2px 6px; margin: 6px 0; font-size: 12px; }
-  .attach .alabel button { padding: 0 5px; margin-left: 4px; }
-  .attach pre { margin: 2px 0 0; max-height: 7em; overflow: auto; font-family: var(--vscode-editor-font-family); }
-  textarea { width: 100%; box-sizing: border-box; min-height: 52px; resize: vertical; background: var(--vscode-input-background);
-    color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); font-family: inherit; padding: 4px; }
-  .hint { font-size: 11px; color: var(--vscode-descriptionForeground); margin-top: 3px; }
-</style></head>
-<body>
-<div id="top"><p class="muted">No pairup session in this window. Ask your agent to start one, or attach a waiting one.</p>
-<div class="bar"><button data-cmd="attach">Attach a session…</button></div></div>
-<div id="diagram"></div>
-<div id="rest"></div>
-<script>
-const vscode = acquireVsCodeApi();
-let S = null;
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-cmd]');
-  if (b) vscode.postMessage({ type: 'cmd', cmd: b.dataset.cmd });
-  const n = e.target.closest('[data-node]');
-  if (n) vscode.postMessage({ type: 'node', id: n.dataset.node });
-});
-document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'TEXTAREA') {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-    if (e.key === 'Escape') e.target.blur();
-    return;
-  }
-  const map = { ' ': 'toggle', a: 'ask', n: 'next', N: 'prev', s: 'skip', f: 'faster', F: 'normal', i: 'mode', b: 'brief' };
-  if (map[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); vscode.postMessage({ type: 'cmd', cmd: map[e.key] }); }
-});
-function send() {
-  const t = document.getElementById('input');
-  if (!t || !t.value.trim()) return;
-  vscode.postMessage({ type: 'send', text: t.value });
-  t.value = '';
-}
-window.addEventListener('message', (e) => {
-  const m = e.data;
-  if (m.type === 'state') { S = m.state; render(); }
-  if (m.type === 'focusChat') { const t = document.getElementById('input'); if (t) t.focus(); }
-});
+    paint-order: stroke; stroke: var(--dg-bg, var(--vscode-sideBar-background, #1e1e1e)); stroke-width: 4px; stroke-linejoin: round; }
+`;
+const DIAGRAM_JS = /* js */ `
 const CW = 7.4, CH = 17; // pixels per layout cell
 const X = (c) => c * CW, Y = (r) => r * CH;
 // a polyline with rounded corners
@@ -221,7 +173,6 @@ function roundedPath(pts, rad) {
   }
   return d;
 }
-let dgId = null;
 function buildDiagram(d) {
   const W = X(d.width + 1), H = Y(d.height + 0.5);
   let s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W.toFixed(0) + ' ' + H.toFixed(0) + '" width="' + W.toFixed(0) + '">'
@@ -270,27 +221,191 @@ function buildDiagram(d) {
   return s + '</svg>';
 }
 // current stop / visited boxes / edges at the current box: classes only, so it animates
-function markDiagram(d) {
+function markDiagram(root, d) {
   const seen = new Set(d.seen);
-  document.querySelectorAll('.dg .node').forEach((g) => {
+  root.querySelectorAll('.node').forEach((g) => {
     g.classList.toggle('cur', g.dataset.node === d.current);
     g.classList.toggle('seen', seen.has(g.dataset.node) && g.dataset.node !== d.current);
   });
-  document.querySelectorAll('.dg .edge').forEach((p) => {
+  root.querySelectorAll('.edge').forEach((p) => {
     const hot = d.current && (p.dataset.from === d.current || p.dataset.to === d.current);
     p.classList.toggle('hot', !!hot);
     p.setAttribute('marker-end', hot ? 'url(#ahh)' : 'url(#ah)');
   });
 }
+
+// A zoomable, pannable view of a diagram. host: element to fill; opts.popout: show the pop-out button;
+// opts.fitHeight: fit to the viewport's height too (the editor tab).
+function DiagramViewer(host, opts) {
+  const saved = (vscode.getState() || {}).dg || {};
+  let zoom = saved.zoom || 1, fit = saved.fit !== false, id = null, W = 0, H = 0, cur = null;
+  host.innerHTML = '<div class="dgtools"><span class="title"></span><span class="grow"></span>'
+    + '<button data-z="out" title="Zoom out (Ctrl+scroll)">−</button><span class="zoom"></span>'
+    + '<button data-z="in" title="Zoom in (Ctrl+scroll)">+</button><button data-z="fit" title="Fit">Fit</button>'
+    + (opts.popout ? '<button data-cmd="diagram" title="Open the diagram in an editor tab">⤢</button>' : '') + '</div>'
+    + '<div class="dgview dg"></div>';
+  const view = host.querySelector('.dgview'), label = host.querySelector('.zoom'), title = host.querySelector('.title');
+  const save = () => { const st = vscode.getState() || {}; st.dg = { zoom, fit }; vscode.setState(st); };
+  const fitZoom = () => {
+    if (!W) return 1;
+    const zw = (view.clientWidth - 2) / W, zh = opts.fitHeight ? (view.clientHeight - 2) / H : Infinity;
+    return Math.max(0.2, Math.min(opts.fitHeight ? 3 : 1.5, zw, zh));
+  };
+  function apply(z, around) {
+    const svg = view.querySelector('svg');
+    if (!svg) return;
+    const old = zoom;
+    zoom = Math.max(0.2, Math.min(4, z));
+    // keep the point under the mouse (or the centre) where it is
+    const r = view.getBoundingClientRect();
+    const ax = around ? around.x - r.left : view.clientWidth / 2, ay = around ? around.y - r.top : view.clientHeight / 2;
+    const cx = (view.scrollLeft + ax) / old, cy = (view.scrollTop + ay) / old;
+    svg.setAttribute('width', (W * zoom).toFixed(0));
+    svg.setAttribute('height', (H * zoom).toFixed(0));
+    view.scrollLeft = cx * zoom - ax;
+    view.scrollTop = cy * zoom - ay;
+    label.textContent = Math.round(zoom * 100) + '%';
+    save();
+  }
+  host.querySelector('.dgtools').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-z]');
+    if (!b) return;
+    if (b.dataset.z === 'fit') { fit = true; apply(fitZoom()); }
+    else { fit = false; apply(zoom * (b.dataset.z === 'in' ? 1.25 : 0.8)); }
+  });
+  view.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey) return; // plain scrolling scrolls
+    e.preventDefault();
+    fit = false;
+    apply(zoom * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
+  }, { passive: false });
+  // drag the background to pan
+  let drag = null;
+  view.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('.node')) return;
+    drag = { x: e.clientX, y: e.clientY, l: view.scrollLeft, t: view.scrollTop };
+    view.setPointerCapture(e.pointerId);
+    view.classList.add('panning');
+  });
+  view.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    view.scrollLeft = drag.l - (e.clientX - drag.x);
+    view.scrollTop = drag.t - (e.clientY - drag.y);
+  });
+  const end = () => { drag = null; view.classList.remove('panning'); };
+  view.addEventListener('pointerup', end);
+  view.addEventListener('pointercancel', end);
+  new ResizeObserver(() => { if (fit && W) apply(fitZoom()); }).observe(view);
+  // bring the current stop's box into view when it changes
+  function follow(nodeId) {
+    const g = nodeId && view.querySelector('.node[data-node="' + CSS.escape(nodeId) + '"] rect');
+    if (!g) return;
+    const x = +g.getAttribute('x') * zoom, y = +g.getAttribute('y') * zoom, w = +g.getAttribute('width') * zoom, h = +g.getAttribute('height') * zoom;
+    const inView = x >= view.scrollLeft && x + w <= view.scrollLeft + view.clientWidth
+      && y >= view.scrollTop && y + h <= view.scrollTop + view.clientHeight;
+    if (!inView) view.scrollTo({ left: x + w / 2 - view.clientWidth / 2, top: y + h / 2 - view.clientHeight / 2, behavior: 'smooth' });
+  }
+  this.update = (d) => {
+    if (!d) { host.style.display = 'none'; id = null; return; }
+    host.style.display = '';
+    if (id !== d.id || !view.querySelector('svg')) {
+      view.innerHTML = buildDiagram(d);
+      markDiagram(view, d); // before anything measures, so a new diagram doesn't fade in
+      W = X(d.width + 1); H = Y(d.height + 0.5);
+      id = d.id;
+      cur = null;
+      apply(fit ? fitZoom() : zoom);
+    }
+    title.textContent = d.title || 'diagram';
+    markDiagram(view, d);
+    if (d.current !== cur) { cur = d.current; follow(cur); }
+  };
+}
+`;
+const HTML = /* html */ `<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<style>
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px 8px; }
+  h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--vscode-descriptionForeground); margin: 14px 0 6px; }
+  .status { font-weight: 600; margin: 8px 0 6px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 4px; }
+  button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none;
+    padding: 3px 8px; border-radius: 2px; cursor: pointer; font-size: 12px; }
+  button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+  button:hover { filter: brightness(1.15); }
+  .muted { color: var(--vscode-descriptionForeground); }
+  .plan div { padding: 1px 0; }
+  .plan .active { color: var(--vscode-textLink-foreground); }
+  .plan .done { color: var(--vscode-descriptionForeground); }
+  .files { color: var(--vscode-descriptionForeground); font-size: 11px; padding-left: 18px; }
+  .warn { color: var(--vscode-editorWarning-foreground); }
+  #log { max-height: 34vh; overflow-y: auto; font-size: 12px; border-left: 2px solid var(--vscode-panel-border); padding-left: 6px; }
+  #log div { padding: 1px 0; white-space: pre-wrap; }
+  #log .narration { color: var(--vscode-foreground); padding: 4px 0; }
+  #log .tool { color: var(--vscode-descriptionForeground); }
+  #log .user { color: var(--vscode-terminal-ansiGreen); }
+  #log .decision { color: var(--vscode-terminal-ansiMagenta); }
+  #log .active { color: var(--vscode-textLink-foreground); }
+  #log .edit { color: var(--vscode-gitDecoration-addedResourceForeground); }
+  .notes { border: 1px solid var(--vscode-panel-border); border-radius: 3px; padding: 4px 10px; }
+  .notes code { font-family: var(--vscode-editor-font-family); }
+  .loc { font-family: var(--vscode-editor-font-family); font-size: 11px; color: var(--vscode-descriptionForeground); }
+${DIAGRAM_CSS}
+  #chatlog { max-height: 30vh; overflow-y: auto; }
+  .msg { margin: 6px 0; }
+  .msg .who { font-size: 11px; font-weight: 600; }
+  .msg.you .who { color: var(--vscode-terminal-ansiGreen); }
+  .msg.system { color: var(--vscode-descriptionForeground); font-size: 12px; }
+  .msg p { margin: 2px 0; }
+  .attach { border-left: 2px solid var(--vscode-textLink-foreground); padding: 2px 6px; margin: 6px 0; font-size: 12px; }
+  .attach .alabel button { padding: 0 5px; margin-left: 4px; }
+  .attach pre { margin: 2px 0 0; max-height: 7em; overflow: auto; font-family: var(--vscode-editor-font-family); }
+  textarea { width: 100%; box-sizing: border-box; min-height: 52px; resize: vertical; background: var(--vscode-input-background);
+    color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); font-family: inherit; padding: 4px; }
+  .hint { font-size: 11px; color: var(--vscode-descriptionForeground); margin-top: 3px; }
+</style></head>
+<body>
+<div id="top"><p class="muted">No pairup session in this window. Ask your agent to start one, or attach a waiting one.</p>
+<div class="bar"><button data-cmd="attach">Attach a session…</button></div></div>
+<div id="diagram" class="dgbox"></div>
+<div id="rest"></div>
+<script>
+const vscode = acquireVsCodeApi();
+${DIAGRAM_JS}
+let S = null;
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cmd]');
+  if (b) vscode.postMessage({ type: 'cmd', cmd: b.dataset.cmd });
+  const n = e.target.closest('[data-node]');
+  if (n) vscode.postMessage({ type: 'node', id: n.dataset.node });
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'TEXTAREA') {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === 'Escape') e.target.blur();
+    return;
+  }
+  const map = { ' ': 'toggle', a: 'ask', n: 'next', N: 'prev', s: 'skip', f: 'faster', F: 'normal', i: 'mode', b: 'brief' };
+  if (map[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); vscode.postMessage({ type: 'cmd', cmd: map[e.key] }); }
+});
+function send() {
+  const t = document.getElementById('input');
+  if (!t || !t.value.trim()) return;
+  vscode.postMessage({ type: 'send', text: t.value });
+  t.value = '';
+}
+window.addEventListener('message', (e) => {
+  const m = e.data;
+  if (m.type === 'state') { S = m.state; render(); }
+  if (m.type === 'focusChat') { const t = document.getElementById('input'); if (t) t.focus(); }
+});
+let viewer = null;
 function updateDiagram() {
   const box = document.getElementById('diagram');
-  const d = S && S.diagram;
-  if (!d) { box.innerHTML = ''; dgId = null; return; }
-  if (dgId !== d.id || !box.querySelector('svg')) {
-    box.innerHTML = '<h3>' + esc(d.title || 'diagram') + '</h3><div class="dg">' + buildDiagram(d) + '</div>';
-    dgId = d.id;
-  }
-  markDiagram(d);
+  if (!viewer) viewer = new DiagramViewer(box, { popout: true });
+  viewer.update(S && S.diagram);
 }
 function render() {
   const top = document.getElementById('top'), rest = document.getElementById('rest');
@@ -358,3 +473,36 @@ function render() {
   cl.scrollTop = cl.scrollHeight;
 }
 </script></body></html>`;
+const DIAGRAM_HTML = /* html */ `<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground);
+    padding: 8px; box-sizing: border-box; --dg-bg: var(--vscode-editor-background); --dg-max-height: none; }
+  button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none;
+    padding: 3px 8px; border-radius: 2px; cursor: pointer; font-size: 12px; }
+  .title { font-weight: 600; }
+  #diagram { height: 100%; display: flex; flex-direction: column; }
+  #diagram .dgview { flex: 1; }
+  .empty { color: var(--vscode-descriptionForeground); }
+${DIAGRAM_CSS}
+</style></head>
+<body><div id="diagram"></div>
+<script>
+const vscode = acquireVsCodeApi();
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+${DIAGRAM_JS}
+const viewer = new DiagramViewer(document.getElementById('diagram'), { fitHeight: true });
+document.addEventListener('click', (e) => {
+  const n = e.target.closest('[data-node]');
+  if (n) vscode.postMessage({ type: 'node', id: n.dataset.node });
+});
+document.addEventListener('keydown', (e) => {
+  const z = { '+': 'in', '=': 'in', '-': 'out', '0': 'fit' }[e.key];
+  if (z && !e.ctrlKey && !e.metaKey) document.querySelector('[data-z="' + z + '"]').click();
+});
+window.addEventListener('message', (e) => { if (e.data.type === 'state') viewer.update(e.data.state.diagram); });
+</script></body></html>`;
+/** For test/preview.js. */
+exports.templates = { panel: HTML, diagram: DIAGRAM_HTML };

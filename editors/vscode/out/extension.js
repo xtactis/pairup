@@ -68,6 +68,7 @@ function activate(ctx) {
     cmd('pairup.faster', () => p.faster());
     cmd('pairup.normalSpeed', () => p.normalSpeed());
     cmd('pairup.brief', () => p.brief());
+    cmd('pairup.diagram', () => panel.openDiagram());
     cmd('pairup.decisions', () => p.decisions());
     cmd('pairup.end', () => p.endSession());
 }
