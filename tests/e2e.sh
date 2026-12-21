@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end with a real agent: a tiny notes app, a headless editor playing the
 # user (tests/e2e.lua), and the main agent asked to use a pairup skill.
-#   AGENT=claude|opencode  MODE=tour|implement  [MODEL=...]  [EDITOR_UNDER_TEST=nvim|vscode]  tests/e2e.sh [workdir]
+#   AGENT=claude|opencode  MODE=tour|implement|review  [MODEL=...]  [EDITOR_UNDER_TEST=nvim|vscode]  tests/e2e.sh [workdir]
 # Uses project-local config and a private socket dir: your own setup is untouched.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -103,7 +103,23 @@ EOF
 touch notes/__init__.py
 git add -A && git -c user.email=t@t -c user.name=t commit -qm init
 
-if [ "$MODE" = tour ]; then
+if [ "$MODE" = review ]; then
+  # an uncommitted change on top of the commit above: notes get tags
+  python3 - <<'PY'
+import re
+p = "notes/store.py"; s = open(p).read()
+s = s.replace("from dataclasses import dataclass, asdict", "from dataclasses import dataclass, field, asdict")
+s = s.replace("    created: float\n", "    created: float\n    tags: list = field(default_factory=list)\n")
+s = s.replace("    def add(self, text):", "    def add(self, text, tags=()):")
+s = s.replace("text=text.strip(), created=time.time())", "text=text.strip(), created=time.time(), tags=list(tags))")
+open(p, "w").write(s)
+p = "notes/cli.py"; s = open(p).read()
+s = s.replace('    add.add_argument("text")\n', '    add.add_argument("text")\n    add.add_argument("--tag", action="append", default=[])\n')
+s = s.replace("store.add(args.text)", "store.add(args.text, args.tag)")
+open(p, "w").write(s)
+PY
+  default_ask="I just added tags to notes ('notes add TEXT --tag T') and haven't committed it. Walk me through what changed since the last commit, I want to review it before I commit. Use the pairup-review skill."
+elif [ "$MODE" = tour ]; then
   default_ask="Show me how adding a note works in this repo, from the command line to the file on disk. I want to add tags to notes later. Use the pairup-tour skill."
 else
   default_ask="We agreed on this design: notes get an optional list of tags. 'notes add TEXT --tag T' (repeatable) stores them on the Note (field tags: list[str], default empty; old lines without tags must still load), and 'notes list --tag T' shows only notes with that tag. Keep it small, no new files. Let's implement it: use the pairup skill."

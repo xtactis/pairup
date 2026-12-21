@@ -1,6 +1,6 @@
 ---
 name: pairup-tour
-description: Give the user a guided tour of code in this repository inside their editor. A pairup subagent opens the relevant files one stop at a time, with the important lines highlighted, an explanation beside each stop and a diagram of how the parts connect; the user presses next when they're ready, and this conversation stays free. Use when the user asks to be shown how something in the codebase works, e.g. "show me how X works", "walk me through the code for X", "give me a tour of X", "how does X work here? show me in the editor", "I need to change X, show me where it lives", or runs /pairup-tour. Not for teaching general concepts unrelated to this codebase.
+description: Give the user a guided tour of code in this repository inside their editor. A pairup subagent opens the relevant files one stop at a time, with the important lines highlighted, an explanation beside each stop and a diagram of how the parts connect; the user presses next when they're ready, and this conversation stays free. Use when the user asks to be shown how something in the codebase works, e.g. "show me how X works", "walk me through the code for X", "give me a tour of X", "how does X work here? show me in the editor", "I need to change X, show me where it lives", or runs /pairup-tour. Not for teaching general concepts unrelated to this codebase, and not for walking through a diff or a branch (use pairup-review).
 ---
 
 # Hand a code tour to pairup

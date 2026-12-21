@@ -9,6 +9,7 @@ local U = require('pairup.util')
 local ui = require('pairup.ui')
 local layout = require('pairup.layout')
 local Dg = require('pairup.diagram')
+local review = require('pairup.review')
 local api = vim.api
 
 local M = {}
@@ -134,7 +135,7 @@ local function notes_lines(i, st, live)
   local lines = {}
   local loc = U.relpath(st.path) .. ':' .. st.s .. (st.e ~= st.s and ('-' .. st.e) or '')
   lines[#lines + 1] = ('## %d/%s · %s'):format(i, #S.plan > 0 and tostring(math.max(#S.plan, #S.stops)) or '?', st.title or loc)
-  lines[#lines + 1] = '`' .. loc .. '`'
+  lines[#lines + 1] = '`' .. loc .. '`' .. (st.review and M.review_tag(st.review) or '')
   lines[#lines + 1] = ''
   vim.list_extend(lines, U.split_lines(vim.trim(st.text or '')))
   lines[#lines + 1] = ''
@@ -153,7 +154,16 @@ function M.render_stop(i)
   local live = i == #S.stops
   S.stop_view = (not live) and i or nil
   local label = U.relpath(st.path) .. ':' .. st.s .. '-' .. st.e .. (st.title and ('  — ' .. st.title) or '')
-  layout.show_stop(st.path, st.s, st.e, label)
+  local rv = st.review
+  if rv then label = label .. M.review_tag(rv) end
+  local win, buf = layout.show_stop(st.path, st.s, st.e, label, { buf = st.buf, review = rv ~= nil and rv.status ~= 'unchanged' })
+  if rv then
+    S.review_marks = { review.apply(buf, rv, api.nvim_win_get_width(win)) }
+    S.review_buf = buf
+  else
+    review.clear()
+    S.review_buf = nil
+  end
   M.render_notes(i)
   M.highlight()
   ui.render()
@@ -169,11 +179,45 @@ function M.render_notes(i)
 end
 
 --- The show tool: put a stop on screen and wait for the user.
+--- A short note on what the review stop compares: " · review vs main: +3 −1".
+function M.review_tag(rv)
+  if rv.status == 'unchanged' then return ('  · unchanged since %s'):format(rv.base) end
+  if rv.status == 'added' then return ('  · new since %s'):format(rv.base) end
+  if rv.status == 'deleted' then return ('  · deleted since %s'):format(rv.base) end
+  if not rv.hunks then return ('  · changed since %s'):format(rv.base) end
+  return ('  · vs %s: +%d −%d'):format(rv.base, rv.added or 0, rv.removed or 0)
+end
+
+--- The old text of a file that no longer exists, as a read-only scratch buffer.
+local function deleted_buf(path, old)
+  local name = 'pairup://deleted/' .. U.relpath(path)
+  local b = vim.fn.bufnr(name)
+  if b == -1 then
+    b = api.nvim_create_buf(false, true)
+    api.nvim_buf_set_name(b, name)
+  end
+  vim.bo[b].modifiable = true
+  local lines = U.split_lines(old or '')
+  if lines[#lines] == '' then lines[#lines] = nil end
+  api.nvim_buf_set_lines(b, 0, -1, false, lines)
+  vim.bo[b].modifiable = false
+  vim.bo[b].bufhidden = 'hide'
+  local ft = vim.filetype.match({ filename = path })
+  if ft then vim.bo[b].filetype = ft end
+  return b
+end
+
 function M.show(a, reply)
   local path = U.abspath(a.path)
   if not path then return reply('path is required', true) end
-  if not vim.uv.fs_stat(path) and vim.fn.bufexists(path) == 0 then return reply('File does not exist: ' .. path, true) end
-  local buf = U.file_buf(path)
+  local rv = type(a.review) == 'table' and a.review or nil
+  local buf
+  if rv and rv.status == 'deleted' then
+    buf = deleted_buf(path, rv.old)
+  else
+    if not vim.uv.fs_stat(path) and vim.fn.bufexists(path) == 0 then return reply('File does not exist: ' .. path, true) end
+    buf = U.file_buf(path)
+  end
   local n = api.nvim_buf_line_count(buf)
   if (tonumber(a.start_line) or 1) > n or (tonumber(a.end_line) or 0) > n + 1 then
     -- usually line numbers from a `cat -n` over several files, or from memory
@@ -193,7 +237,8 @@ function M.show(a, reply)
       elseif it.status == 'active' then it.status = 'done' end
     end
   end
-  table.insert(S.stops, { path = path, s = s, e = e, title = a.title, text = a.explanation or '', node = a.node and tostring(a.node) })
+  table.insert(S.stops, { path = path, s = s, e = e, title = a.title, text = a.explanation or '', node = a.node and tostring(a.node),
+    review = rv, buf = (rv and rv.status == 'deleted') and buf or nil })
   table.insert(S.trail, { path = path, kind = 'tour', lnum = s })
   ui.event('📍', ('%d. %s:%d-%d%s'):format(#S.stops, U.relpath(path), s, e, a.title and ('  — ' .. a.title) or ''), 'PairupActive')
 

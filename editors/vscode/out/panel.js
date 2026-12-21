@@ -53,7 +53,7 @@ class Panel {
             notes = {
                 n: i + 1, of: Math.max(state_1.S.plan.length, state_1.S.stops.length),
                 title: st.title || this.p.relpath(st.path),
-                loc: `${this.p.relpath(st.path)}:${st.s}${st.e !== st.s ? '-' + st.e : ''}`,
+                loc: `${this.p.relpath(st.path)}:${st.s}${st.e !== st.s ? '-' + st.e : ''}` + (st.review ? (0, core_1.reviewTag)(st.review) : ''),
                 html: await (0, core_1.markdown)(st.text),
                 hint: !live ? 'an earlier stop: next goes forward again' : state_1.S.showWaiter ? 'next when you are done · back · ask' : '',
             };

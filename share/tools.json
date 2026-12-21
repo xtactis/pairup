@@ -185,7 +185,7 @@
     },
     {
       "name": "show",
-      "description": "Tour mode: take the user to one stop of the tour. Opens the file with lines start_line..end_line highlighted, shows your explanation beside it, highlights the diagram node and marks the outline item. Then WAITS while the user reads: it returns when they press next (go on to the next stop) or ask a question (answer it with say).",
+      "description": "Tour mode: take the user to one stop of the tour. Opens the file with lines start_line..end_line highlighted, shows your explanation beside it, highlights the diagram node and marks the outline item. Then WAITS while the user reads: it returns when they press next (go on to the next stop) or ask a question (answer it with say). With base it is a stop of a code review: what changed since that git ref is marked in the code.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -195,7 +195,8 @@
           "title": { "type": "string", "description": "Short name for this stop." },
           "explanation": { "type": "string", "description": "What this code does, why it matters in the bigger picture and how it connects to the previous stop. Markdown; refer to names and lines." },
           "node": { "type": "string", "description": "Id of the diagram node this stop is about." },
-          "item": { "type": "string", "description": "Id of the outline (plan) item this stop belongs to." }
+          "item": { "type": "string", "description": "Id of the outline (plan) item this stop belongs to." },
+          "base": { "type": "string", "description": "Review mode: the git ref the user compares against (a branch like main, HEAD~3, a commit, or the output of `git merge-base main HEAD`; HEAD = uncommitted changes only). The editor marks what changed in this file since then; a file added since is all new, a file deleted since can still be shown (start_line/end_line then refer to its old version). Pass the same base on every stop of a review. The stops show the working tree, so the branch must be checked out." }
         },
         "required": ["path", "start_line", "end_line", "explanation"]
       }

@@ -176,7 +176,7 @@ function M.show_main(path, opts)
   local t = M.ensure_tab(U.root_of(path))
   return in_tab(t, function()
     local win = ensure_main(t)
-    local buf = U.file_buf(path)
+    local buf = opts.buf or U.file_buf(path)
     local prev = api.nvim_win_get_buf(win)
     if prev ~= buf then
       api.nvim_win_set_buf(win, buf)
@@ -210,14 +210,14 @@ function M.follow(win, buf, row, col)
   end
 end
 
-local function highlight(buf, s, e)
+local function highlight(buf, s, e, sign_only)
   api.nvim_buf_clear_namespace(buf, ns_focus, 0, -1)
   if not s then return end
   local n = api.nvim_buf_line_count(buf)
   s, e = math.max(1, s), math.min(n, e or s)
   for l = s, math.min(e, s + 800) do
     api.nvim_buf_set_extmark(buf, ns_focus, l - 1, 0, {
-      line_hl_group = 'PairupFocus', sign_text = '▍', sign_hl_group = 'PairupFocusSign',
+      line_hl_group = (not sign_only) and 'PairupFocus' or nil, sign_text = '▍', sign_hl_group = 'PairupFocusSign',
     })
   end
 end
@@ -273,11 +273,16 @@ function M.show_ref(path, top, s, e, why, pin)
 end
 
 --- Tour mode: open `path` in the main window with lines [s, e] highlighted.
-function M.show_stop(path, s, e, label)
+--- opts.buf: show this buffer instead of the file (a deleted file's old text);
+--- opts.review: the stop carries review marks, so the range gets just a sign (the
+--- diff colours stay readable) and the window a second sign column.
+function M.show_stop(path, s, e, label, opts)
+  opts = opts or {}
   -- earlier stops are a keypress away (previous stop), so the code gets the room
-  local win, buf = M.show_main(path, { keep_prev = false })
+  local win, buf = M.show_main(path, { keep_prev = false, buf = opts.buf })
   winbar(win, '📖 ' .. label)
-  highlight(buf, s, e)
+  vim.wo[win].signcolumn = opts.review and 'yes:2' or 'auto'
+  highlight(buf, s, e, opts.review)
   view(win, s)
   return win, buf
 end

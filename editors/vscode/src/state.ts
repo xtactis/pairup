@@ -1,6 +1,15 @@
 // Shared mutable state for the pairup session attached to this window.
 export interface PlanItem { id: string; title: string; files: string[]; status: string }
-export interface Stop { path: string; s: number; e: number; title?: string; text: string; node?: string }
+/** Review mode (`show` with a base ref): what changed since then, worked out by `pairup mcp` (see bin/pairup). */
+export interface Review {
+  base: string;
+  status: 'added' | 'deleted' | 'modified' | 'unchanged';
+  old: string;
+  hunks: number[][] | null; // [i1, i2, j1, j2]: old lines i1..i2 became new lines j1..j2 (0-based, half-open)
+  added: number;
+  removed: number;
+}
+export interface Stop { path: string; s: number; e: number; title?: string; text: string; node?: string; review?: Review }
 export interface Update { at: number; text: string }
 export interface ChatMsg { who: 'you' | 'agent' | 'system'; text: string; html?: string }
 export interface Selection { rel: string; s: number; e: number; text: string; lang: string }

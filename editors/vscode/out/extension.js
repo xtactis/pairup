@@ -47,7 +47,10 @@ function activate(ctx) {
             status.hide();
     };
     p.revealPanel = (focusChat) => panel.reveal(focusChat);
-    ctx.subscriptions.push(out, status, vscode.window.registerWebviewViewProvider('pairup.panel', panel, { webviewOptions: { retainContextWhenHidden: true } }), vscode.workspace.registerTextDocumentContentProvider('pairup-brief', {
+    ctx.subscriptions.push(out, status, vscode.window.registerWebviewViewProvider('pairup.panel', panel, { webviewOptions: { retainContextWhenHidden: true } }), vscode.workspace.registerTextDocumentContentProvider('pairup-base', {
+        onDidChange: p.baseChanged.event,
+        provideTextDocumentContent: (uri) => p.baseText(uri),
+    }), vscode.workspace.registerTextDocumentContentProvider('pairup-brief', {
         onDidChange: p.briefChanged.event,
         provideTextDocumentContent: () => p.briefText(),
     }));

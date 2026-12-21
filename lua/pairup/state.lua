@@ -31,6 +31,8 @@ local M = {
   trail = {},           -- { {path=, kind='read'|'edit', lnum=} }
   touched = {},         -- path -> true (edited files)
 
+  review_marks = nil,   -- tour: { added+changed lines, deleted lines } marked for the current review stop
+  review_buf = nil,
   stops = {},           -- tour: { {path, s, e, title, text, node} } in the order shown
   stop_view = nil,      -- tour: index of an earlier stop the user is looking back at
   show_waiter = nil,    -- tour: show() continuation waiting for "next"
@@ -44,6 +46,7 @@ function M.reset()
   M.waiting, M.wait_queue, M.quiet, M.attachment = false, {}, false, nil
   M.plan, M.trail, M.touched, M.carry_note, M.mult = {}, {}, {}, nil, 1
   M.stops, M.stop_view, M.show_waiter, M.diagram = {}, nil, nil, nil
+  M.review_marks, M.review_buf = nil, nil
   M.mode = 'implement'
 end
 

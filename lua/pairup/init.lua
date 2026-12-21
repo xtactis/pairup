@@ -30,6 +30,12 @@ local function hl_defaults()
   set('PairupTitle', 'Title')
   set('PairupUser', 'String')
   set('PairupKey', 'Special')
+  set('PairupReviewAdd', 'DiffAdd')            -- review stops: new lines
+  set('PairupReviewChange', 'DiffChange')      -- changed lines
+  set('PairupReviewDelete', 'DiffDelete')      -- lines that are gone, shown in place
+  set('PairupReviewSignAdd', 'Added')
+  set('PairupReviewSignChange', 'Changed')
+  set('PairupReviewSignDelete', 'Removed')
   set('PairupDiagramActive', 'PmenuSel')       -- the current stop's box, filled
   set('PairupDiagramActiveDetail', 'PmenuSel')
   set('PairupDiagramSeen', 'DiagnosticOk')      -- border of boxes already visited
@@ -384,6 +390,7 @@ function M.end_session()
   if not S.session or S.ended then return ui.notify('no running session') end
   S.ended = true
   attention.stop_watch()
+  require('pairup.review').clear()
   chat.close()
   S.chatting = false
   if typer.current then typer.abort('interrupted', prompt.ended) end
@@ -421,6 +428,7 @@ function M.attach(s)
   end
   if not vim.g.pairup_setup_done then M.setup(vim.g.pairup_config or {}) end
   chat.close()
+  require('pairup.review').clear()
   S.reset()
   layout.reset()
   S.session, S.title, S.brief = s.id, s.title or '', s.brief or ''
@@ -561,7 +569,8 @@ local function serve_handlers()
           log = log, editorSession = server.info().session,
           notifications = { count = attention.count, sent = attention.sent, focused = attention.focused == nil and vim.NIL or attention.focused },
           quiet = S.quiet, attachment = S.attachment and { rel = S.attachment.rel, s = S.attachment.s, e = S.attachment.e } or vim.NIL,
-          notice = ui.last_notice or vim.NIL })
+          notice = ui.last_notice or vim.NIL,
+          review = S.review_buf and vim.api.nvim_buf_is_valid(S.review_buf) and require('pairup.review').inspect(S.review_buf) or vim.NIL })
       elseif p.cmd == 'message' then M.user_message(a)
       elseif p.cmd == 'askSelection' then
         -- select lines of a file and ask about them, like the visual-mode key would

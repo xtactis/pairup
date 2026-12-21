@@ -13,9 +13,11 @@ The MCP server runs wherever the harness runs it, so inside whatever sandbox
 the harness is in. Files are only shown or changed in the editor after this
 process has checked that it may read (or write) them itself.
 """
+import difflib
 import glob
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -319,7 +321,14 @@ class Server:
             return ("unknown pairup session %r; pass the session id from your instructions" % sid), True
         if name == "brief":
             return self.brief(sess), False
-        if "path" in a:
+        if name == "show" and a.get("base"):
+            path, review, problem = self.review(sess, a.pop("base"), a.get("path"))
+            if problem:
+                return problem, True
+            a["path"], a["review"] = path, review
+        elif "base" in a:
+            del a["base"]
+        if "path" in a and "review" not in a:
             path, problem = self.check_path(sess, name, a["path"])
             if problem:
                 return problem, True
@@ -446,6 +455,91 @@ class Server:
             verb = "read" if tool in ("read", "show") else "write"
             return p, "The agent's environment may not %s %s (%s), so pairup won't do it in the editor either." % (verb, p, e.strerror)
         return p, None
+
+    def git(self, cwd, *args):
+        env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+        return subprocess.run(["git", "--no-pager", "-c", "core.quotepath=off", "-C", cwd] + list(args),
+                              capture_output=True, env=env, timeout=30)
+
+    def review(self, sess, base, path):
+        """Review mode: what `path` looked like at git ref `base`, and which lines changed since.
+        Runs git here, so inside the agent's sandbox. -> (abs path, review dict, problem)."""
+        base = str(base).strip()
+        if not path:
+            return None, None, "path is required"
+        p = os.path.normpath(os.path.join(sess["project"], os.path.expanduser(str(path))))
+        exists = os.path.isfile(p)
+        if exists:
+            p, problem = self.check_path(sess, "show", p)
+            if problem:
+                return p, None, problem
+        elif os.path.isdir(p):
+            return p, None, "%s is a directory; show a file." % p
+        if not base or base.startswith("-"):
+            return p, None, "base must be a git ref such as main, HEAD~3, a commit or `$(git merge-base main HEAD)`, not %r" % base
+        where = os.path.dirname(p) if os.path.isdir(os.path.dirname(p)) else sess["project"]
+        try:
+            top = self.git(where, "rev-parse", "--show-toplevel")
+            if top.returncode:
+                return p, None, "git: %s" % (top.stderr.decode(errors="replace").strip() or "not a git repository")
+            top = os.path.realpath(top.stdout.decode().strip())
+            if self.git(top, "rev-parse", "--verify", "--quiet", base + "^{commit}").returncode:
+                return p, None, ("git ref %r does not exist in %s. Use a branch, tag or commit (for a branch point: "
+                                 "`git merge-base main HEAD`).") % (base, top)
+            rel = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)), top)
+            if rel.startswith(".."):
+                return p, None, "%s is outside the git repository %s, so there is no %s version of it." % (p, top, base)
+            shown = self.git(top, "show", "%s:%s" % (base, rel.replace(os.sep, "/")))
+        except (OSError, subprocess.SubprocessError) as e:
+            return p, None, "git failed: %s" % e
+        old = shown.stdout if shown.returncode == 0 else None  # None: not in base (a new file)
+        if old is None and not exists:
+            return p, None, "File does not exist: %s (and it is not in %s either)" % (p, base)
+        new = b""
+        if exists:
+            with open(p, "rb") as f:
+                new = f.read()
+        review = {"base": base, "status": "added" if old is None else "deleted" if not exists
+                  else "unchanged" if old == new else "modified", "old": "", "hunks": [], "added": 0, "removed": 0}
+        if b"\0" in (old or b"") + new[:8192] or len(old or b"") > 2_000_000 or len(new) > 2_000_000:
+            review["hunks"] = None  # binary or huge: no line marks
+            if review["status"] == "deleted":
+                return p, None, "%s was deleted since %s, but its old version is binary or too large to show." % (p, base)
+            return p, review, None
+        old_lines = (old or b"").decode("utf-8", "replace").splitlines()
+        new_lines = new.decode("utf-8", "replace").splitlines()
+        review["old"] = "\n".join(old_lines) + ("\n" if old_lines else "")
+        if len(old_lines) + len(new_lines) > 40000:
+            review["hunks"] = None
+            return p, review, None
+        hunks = None
+        if old is not None and exists:
+            hunks = self.git_hunks(top, base, rel, len(old_lines), len(new_lines))
+        if hunks is None:  # git would not say (file not in the index...): align the lines ourselves
+            sm = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+            hunks = [[i1, i2, j1, j2] for tag, i1, i2, j1, j2 in sm.get_opcodes() if tag != "equal"]
+        for i1, i2, j1, j2 in hunks:
+            review["added"] += j2 - j1
+            review["removed"] += i2 - i1
+        review["hunks"] = hunks  # 0-based, half-open: old lines i1..i2 became new lines j1..j2
+        return p, review, None
+
+    def git_hunks(self, top, base, rel, n_old, n_new):
+        """The changed line ranges from `git diff -U0` (its alignment is what people expect), or None."""
+        try:
+            r = self.git(top, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--", rel)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode:
+            return None
+        hunks = []
+        for m in re.finditer(r"(?m)^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", r.stdout.decode("utf-8", "replace")):
+            a, b, c, d = int(m.group(1)), int(m.group(2) or 1), int(m.group(3)), int(m.group(4) or 1)
+            i1, j1 = (a if b == 0 else a - 1), (c if d == 0 else c - 1)  # a count of 0 names the line before
+            if i1 + b > n_old or j1 + d > n_new:
+                return None  # does not fit the texts we hold (e.g. CR line endings): do not trust it
+            hunks.append([i1, i1 + b, j1, j1 + d])
+        return hunks or None
 
     def editor_for(self, sid, wait=True):
         deadline = time.time() + (WAIT if wait else 0)

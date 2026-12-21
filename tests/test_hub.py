@@ -391,6 +391,86 @@ try:
     os.killpg(procs_d.pid, signal.SIGKILL)
     procs.remove(procs_d)
 
+    # review mode: a tour of a diff (show with base)
+    rev = os.path.join(tmp, "rev")
+    os.makedirs(os.path.join(rev, "src"))
+    old_calc = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n\ndef mul(a, b):\n    return a * b\n"
+    new_calc = ('def add(a, b):\n    """Add two numbers."""\n    return a + b\n\ndef mul(a, b):\n    return a * b * 1\n\n'
+                'def div(a, b):\n    return a / b\n')
+    for name, text in (("calc.py", old_calc), ("gone.py", "def gone():\n    return 'bye'\n"), ("same.py", "X = 1\n")):
+        with open(os.path.join(rev, "src", name), "w") as fh:
+            fh.write(text)
+    g = lambda *a: subprocess.run(["git", "-C", rev, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), check=True, capture_output=True)
+    g("init", "-q")
+    g("add", "-A")
+    g("commit", "-q", "-m", "base")
+    with open(os.path.join(rev, "src", "calc.py"), "w") as fh:
+        fh.write(new_calc)
+    os.remove(os.path.join(rev, "src", "gone.py"))
+    with open(os.path.join(rev, "src", "new.py"), "w") as fh:
+        fh.write("def fresh():\n    return 42\n")
+    E = start_editor("e", rev)
+    m_r = Mcp({"PAIRUP_EDITOR": E["socket"]}, cwd=rev)
+    txt, err = m_r.call("start", {"brief": "Review the working tree against HEAD.", "mode": "tour", "title": "review"})
+    sid_r = txt.split("`")[1]
+
+    def review_stop(args, settle=lambda st: st.get("review") is not None and (EDITOR == "nvim" or st["review"]["original"] is not None)):
+        rid = m_r.call_async("show", dict(args, session=sid_r, explanation="Why this changed."))
+        ok(wait_for(lambda: "YOUR TURN" in state(E)["status"], 15), "review stop waits: %s" % args["path"])
+        wait_for(lambda: settle(state(E)), 10)
+        st = state(E)
+        ctl(E, "next")
+        txt, err = m_r.text(rid)
+        ok(txt and "pressed next" in txt, "review stop answered: %s" % txt)
+        return st
+
+    st = review_stop({"path": "src/calc.py", "start_line": 1, "end_line": 9, "base": "HEAD", "title": "calc"})
+    rv = st["review"]
+    if EDITOR == "nvim":
+        ok(2 in rv["added"], "nvim: the new docstring line is marked added: %s" % rv)
+        ok(6 in rv["changed"] and 7 not in rv["added"], "nvim: the changed lines are marked changed: %s" % rv)
+        ok(any("def sub(a, b):" in d for d in rv["deleted"]) and any("return a - b" in d for d in rv["deleted"]),
+           "nvim: the deleted function is shown in place: %s" % rv["deleted"])
+        ok(any("return a * b" in d for d in rv["deleted"]), "nvim: the replaced line is shown as deleted")
+        ok(all(r in rv["added"] + rv["changed"] for r in (8, 9)), "nvim: the appended function is marked: %s" % rv)
+        ok(1 not in rv["added"] + rv["changed"] and 3 not in rv["added"] + rv["changed"], "nvim: unchanged lines are not marked: %s" % rv)
+    else:
+        ok(rv and rv["originalScheme"] == "pairup-base" and rv["original"] == old_calc, "vscode: diff against the old version: %s" % rv)
+        ok(rv and rv["modifiedScheme"] == "file" and rv["modified"] == new_calc and "calc.py" in rv["label"], "vscode: working tree on the right: %s" % rv)
+
+    st = review_stop({"path": "src/gone.py", "start_line": 1, "end_line": 2, "base": "HEAD", "title": "gone"})
+    rv = st["review"]
+    if EDITOR == "nvim":
+        ok(len(rv["deleted"]) == 2 and "def gone" in rv["deleted"][0], "nvim: a deleted file is shown with every line deleted: %s" % rv)
+    else:
+        ok(rv and "def gone():" in rv["original"] and rv["modified"] == "" and rv["modifiedScheme"] == "pairup-base", "vscode: deleted file diff: %s" % rv)
+
+    st = review_stop({"path": "src/new.py", "start_line": 1, "end_line": 2, "base": "HEAD", "title": "new"})
+    rv = st["review"]
+    if EDITOR == "nvim":
+        ok(rv["added"] == [1, 2] and not rv["deleted"], "nvim: a new file is all added: %s" % rv)
+    else:
+        ok(rv and rv["original"] == "" and "def fresh" in rv["modified"] and rv["modifiedScheme"] == "file", "vscode: new file diff: %s" % rv)
+
+    st = review_stop({"path": "src/same.py", "start_line": 1, "end_line": 1, "base": "HEAD", "title": "same"},
+                     settle=lambda st: True)
+    time.sleep(0.5)
+    ok(not state(E)["review"] or (EDITOR == "nvim" and not any(state(E)["review"].values())),
+       "an unchanged file has no marks / no diff: %s" % state(E)["review"])
+
+    txt, err = m_r.call("show", {"session": sid_r, "path": "src/calc.py", "start_line": 1, "end_line": 2, "base": "no-such-ref", "explanation": "x"})
+    ok(err and "does not exist" in txt and "merge-base" in txt, "unknown ref refused: %s" % txt)
+    txt, err = m_r.call("show", {"session": sid_r, "path": "src/calc.py", "start_line": 1, "end_line": 2, "base": "--output=x", "explanation": "x"})
+    ok(err and "base must be a git ref" in txt, "option-looking base refused: %s" % txt)
+    txt, err = m_r.call("show", {"session": sid_r, "path": "src/nothing.py", "start_line": 1, "end_line": 2, "base": "HEAD", "explanation": "x"})
+    ok(err and "File does not exist" in txt, "missing everywhere: %s" % txt)
+    txt, err = m_r.call("show", {"session": sid_r, "path": "src/calc.py", "start_line": 1, "end_line": 99, "base": "HEAD", "explanation": "x"})
+    ok(err and "do not exist" in txt, "out-of-range stop refused in review too: %s" % txt)
+    ctl(E, "end")
+    m_r.close()
+    os.killpg(procs[-1].pid, signal.SIGKILL)
+    procs.pop()
+
     # same terminal tab wins (neovim in herdr)
     C = start_editor("c", tmp, kind="nvim", tab="w9:tT")
     m2 = Mcp({"HERDR_TAB_ID": "w9:tT"})

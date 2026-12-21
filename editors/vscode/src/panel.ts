@@ -1,6 +1,6 @@
 // The pairup side panel: status, tour notes + diagram, plan, activity and chat.
 import * as vscode from 'vscode';
-import { markdown, Pairup } from './core';
+import { markdown, Pairup, reviewTag } from './core';
 import { S } from './state';
 
 const diagramIds = new WeakMap<object, number>();
@@ -49,7 +49,7 @@ export class Panel implements vscode.WebviewViewProvider {
       notes = {
         n: i + 1, of: Math.max(S.plan.length, S.stops.length),
         title: st.title || this.p.relpath(st.path),
-        loc: `${this.p.relpath(st.path)}:${st.s}${st.e !== st.s ? '-' + st.e : ''}`,
+        loc: `${this.p.relpath(st.path)}:${st.s}${st.e !== st.s ? '-' + st.e : ''}` + (st.review ? reviewTag(st.review) : ''),
         html: await markdown(st.text),
         hint: !live ? 'an earlier stop: next goes forward again' : S.showWaiter ? 'next when you are done · back · ask' : '',
       };

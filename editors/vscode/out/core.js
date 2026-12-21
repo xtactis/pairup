@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Pairup = exports.stopDeco = exports.focusDeco = void 0;
+exports.reviewTag = reviewTag;
 exports.markdown = markdown;
 // The session: the gate every agent call passes through, the editor tools, the tour,
 // and the user's commands. Counterpart of lua/pairup/{init,tools,tour}.lua.
@@ -34,6 +35,18 @@ exports.stopDeco = vscode.window.createTextEditorDecorationType({
     overviewRulerColor: new vscode.ThemeColor('editorInfo.foreground'),
     overviewRulerLane: vscode.OverviewRulerLane.Full,
 });
+/** A short note on what a review stop compares: " · vs main: +3 −1". */
+function reviewTag(rv) {
+    if (rv.status === 'unchanged')
+        return `  · unchanged since ${rv.base}`;
+    if (rv.status === 'added')
+        return `  · new since ${rv.base}`;
+    if (rv.status === 'deleted')
+        return `  · deleted since ${rv.base}`;
+    if (!rv.hunks)
+        return `  · changed since ${rv.base}`;
+    return `  · vs ${rv.base}: +${rv.added} −${rv.removed}`;
+}
 class Pairup {
     server;
     out;
@@ -44,6 +57,8 @@ class Pairup {
     interrupted;
     showFinish;
     attention;
+    /** text of the pairup-base: documents (the old versions shown in review diffs) */
+    baseDocs = new Map();
     lastNotice;
     constructor(server, out) {
         this.server = server;
@@ -300,6 +315,19 @@ class Pairup {
         state_1.S.chatting = true;
         this.revealPanel(true);
         this.render();
+    }
+    /** What the active editor shows of a review stop, for the test hook. */
+    reviewState() {
+        const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+        const input = tab?.input;
+        if (!(input instanceof vscode.TabInputTextDiff))
+            return null;
+        const original = vscode.workspace.textDocuments.find((d) => d.uri.toString() === input.original.toString());
+        const modified = vscode.workspace.textDocuments.find((d) => d.uri.toString() === input.modified.toString());
+        return {
+            label: tab.label, originalScheme: input.original.scheme, original: original?.getText() ?? null,
+            modifiedScheme: input.modified.scheme, modified: modified?.getText() ?? null,
+        };
     }
     detach() { state_1.S.attachment = undefined; this.render(); }
     userMessage(text) {
@@ -599,6 +627,7 @@ class Pairup {
                         log: state_1.S.log.map((l) => l.icon + ' ' + l.text), editorSession: this.server.info.session ?? null,
                         notifications: { count: this.attention.count, sent: this.attention.sent, focused: this.attention.focused },
                         quiet: state_1.S.quiet,
+                        review: this.reviewState(),
                         attachment: state_1.S.attachment ? { rel: state_1.S.attachment.rel, s: state_1.S.attachment.s, e: state_1.S.attachment.e } : null,
                         notice: this.lastNotice ?? null,
                     });
@@ -844,9 +873,12 @@ class Pairup {
             const p = this.abspath(a.path);
             if (!p)
                 return reply('path is required', true);
-            if (!fs.existsSync(p))
+            const rv = a.review && typeof a.review === 'object' ? a.review : undefined;
+            // a file deleted since the base: its old text is the document
+            const deleted = rv?.status === 'deleted';
+            if (!deleted && !fs.existsSync(p))
                 return reply('File does not exist: ' + p, true);
-            const doc = await this.openDoc(p);
+            const doc = deleted ? await vscode.workspace.openTextDocument(this.baseUri(p, rv, 'old')) : await this.openDoc(p);
             const n = doc.lineCount - (doc.getText().endsWith('\n') ? 1 : 0);
             if ((Number(a.start_line) || 1) > n || (Number(a.end_line) || 0) > n + 1) {
                 return reply(`${this.relpath(p)} has only ${n} lines, so lines ${a.start_line}-${a.end_line} do not exist. `
@@ -865,7 +897,7 @@ class Pairup {
                         it.status = 'done';
                 }
             }
-            const st = { path: p, s, e, title: a.title, text: a.explanation || '', node: a.node !== undefined ? String(a.node) : undefined };
+            const st = { path: p, s, e, title: a.title, text: a.explanation || '', node: a.node !== undefined ? String(a.node) : undefined, review: rv };
             state_1.S.stops.push(st);
             state_1.S.trail.push({ path: p, kind: 'tour', line: s });
             this.event('📍', `${state_1.S.stops.length}. ${this.relpath(p)}:${s}-${e}${a.title ? '  — ' + a.title : ''}`, 'active');
@@ -932,15 +964,55 @@ class Pairup {
             return;
         const live = i === state_1.S.stops.length - 1;
         state_1.S.stopView = live ? undefined : i;
-        const doc = await this.openDoc(st.path);
-        const ed = await this.showDoc(doc, vscode.ViewColumn.One);
+        const rv = st.review;
         const r = new vscode.Range(st.s - 1, 0, st.e - 1, 0);
-        this.setDeco(exports.stopDeco, doc, [r]);
-        ed.selection = new vscode.Selection(r.start, r.start);
-        ed.revealRange(r, vscode.TextEditorRevealType.AtTop);
+        if (rv && rv.status !== 'unchanged') {
+            // review: a diff editor, old version left, working tree right; the stop is marked on the side it refers to
+            const old = this.baseUri(st.path, rv, 'old'), cur = rv.status === 'deleted' ? this.baseUri(st.path, rv, 'none') : vscode.Uri.file(st.path);
+            const left = rv.status === 'added' ? this.baseUri(st.path, rv, 'none') : old;
+            for (const u of [left, cur])
+                if (u.scheme === 'pairup-base')
+                    await vscode.workspace.openTextDocument(u);
+            await vscode.commands.executeCommand('vscode.diff', left, cur, `${this.relpath(st.path)} (${rv.base} ↔ ${rv.status === 'deleted' ? 'deleted' : 'working tree'})`, { viewColumn: vscode.ViewColumn.One, preserveFocus: true, preview: false });
+            const target = rv.status === 'deleted' ? old : cur;
+            const doc = await vscode.workspace.openTextDocument(target);
+            this.setDeco(exports.stopDeco, doc, [r]);
+            // the editors of a diff appear a moment after the command returns
+            for (let k = 0; k < 40; k++) {
+                const ed = vscode.window.visibleTextEditors.find((x) => x.document.uri.toString() === target.toString());
+                if (ed) {
+                    ed.revealRange(r, vscode.TextEditorRevealType.AtTop);
+                    break;
+                }
+                await new Promise((res) => setTimeout(res, 50));
+            }
+        }
+        else {
+            const doc = await this.openDoc(st.path);
+            const ed = await this.showDoc(doc, vscode.ViewColumn.One);
+            this.setDeco(exports.stopDeco, doc, [r]);
+            ed.selection = new vscode.Selection(r.start, r.start);
+            ed.revealRange(r, vscode.TextEditorRevealType.AtTop);
+        }
         this.revealPanel();
         this.render();
     }
+    /** The pairup-base: document for a review stop: the old version, or an empty side (added / deleted files). */
+    baseUri(file, rv, which) {
+        const rel = this.relpath(file).replace(/^\/+/, '');
+        const uri = vscode.Uri.from({ scheme: 'pairup-base', path: `/${which === 'old' ? rv.base : '(none)'}/${rel}`, query: which === 'old' ? '' : 'none' });
+        const key = uri.toString();
+        if (which === 'old') {
+            // the same ref and file give the same document; its text is the one sent with the latest stop
+            this.baseDocs.set(key, rv.old);
+            this.baseChanged.fire(uri);
+        }
+        else
+            this.baseDocs.set(key, '');
+        return uri;
+    }
+    baseChanged = new vscode.EventEmitter();
+    baseText(uri) { return this.baseDocs.get(uri.toString()) ?? ''; }
     /** Click on a diagram box: revisit its stop, or ask the agent to show it. */
     selectNode(id) {
         if (!state_1.S.diagram)

@@ -27,8 +27,9 @@ const state = {
   plan: [{ id: '1', title: 'CLI entry', files: [], status: 'done' }, { id: '2', title: 'Where the file lives', files: [], status: 'done' },
     { id: '3', title: 'NoteStore.add', files: [], status: 'active' }, { id: '4', title: 'Locking and the write', files: [], status: 'pending' }],
   touched: [], log: [{ icon: '◇', text: 'diagram: notes add (6 nodes)', kind: 'title' }, { icon: '📍', text: '3. notes/store.py:24-28  — NoteStore.add', kind: 'active' }],
-  chat: [],
-  notes: { n: 3, of: 4, title: 'NoteStore.add builds the record', loc: 'notes/store.py:24-28',
+  chat: [{ who: 'you', html: '<p>📎 notes/store.py:24-28</p><pre><code>def add(self, text):\n    ...</code></pre><p>why does add read every note?</p>', text: '' }],
+  attachment: { label: 'notes/store.py:30-41', lines: 12, preview: 'def _append(self, note):\n    with self.lock:\n        ...' },
+  notes: { n: 3, of: 4, title: 'NoteStore.add builds the record', loc: 'notes/store.py:24-28  · vs main: +6 −2',
     html: '<p><code>add(text)</code> reads every note to pick the next id, then hands the record to <code>_append</code>.</p>', hint: 'next when you are done · back · ask' },
   diagram: { id: 1, title: spec.title, width: d.width, height: d.height, boxes: d.boxes, edges: d.edges, current: 'add', seen: ['cli', 'cfg'] },
 };

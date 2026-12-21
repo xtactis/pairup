@@ -37,6 +37,7 @@ while vim.uv.now() < deadline do
     local st = S.stops[#S.stops]
     say(('stop %d: %s:%d-%d node=%s  %s'):format(#S.stops, vim.fn.fnamemodify(st.path, ':t'), st.s, st.e,
       tostring(st.node), st.title or ''))
+    if st.review then say('   review:', require('pairup.tour').review_tag(st.review), vim.inspect(S.review_marks)) end
     say('   ' .. (st.text or ''):gsub('\n', ' '):sub(1, 200))
     if #S.stops == 2 and not asked then
       asked = true
