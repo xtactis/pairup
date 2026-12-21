@@ -1,33 +1,42 @@
 ---
 name: pairup
-description: Hand the current design conversation off to the user's neovim, where a fork of this session implements it live while the user watches (pair programming). Use when, after discussing a design, the user says things like "ok let's implement this", "let's build it", "go implement it", "hand it to the editor", "pairup", "open it in nvim and implement" or runs /pairup. Do not implement anything yourself in this session once this is triggered.
+description: Hand the implementation of a design discussed in this conversation to a pairup subagent that types it out live in the user's editor (pair programming), while this conversation stays free. Use when, after discussing a design, the user says things like "ok let's implement this", "let's build it", "go implement it", "hand it to the editor", "pairup", "open it in nvim and implement" or runs /pairup. Do not implement anything yourself once this is triggered.
 ---
 
-# Hand off to pairup
+# Hand an implementation to pairup
 
-The user wants to watch the implementation happen live in neovim. A fork of
-*this* session will do the work there, so it inherits everything discussed
-here. Don't write any code in this session.
+The `pairup` subagent implements the design in the user's editor while they
+watch; every edit is typed out live. It knows only what you put in the brief,
+so the brief carries this whole conversation's outcome. You stay available to
+the user for design questions while it works.
 
-1. Write a short handoff note as your reply. The fork reads it as the last
-   thing before it starts:
-   - what will be built, in two or three sentences;
-   - the plan: ordered steps, each with the files (repo-relative or absolute)
-     it will touch and a rough size;
-   - decisions already settled, and anything still open the implementer must
-     decide or ask about.
-   Keep it tight; the design discussion itself is already in context.
+The pairup tools are MCP tools: `start`, `relay`, `status` (Claude Code:
+`mcp__pairup__start` etc.; opencode: `pairup_start` etc.). If they are missing,
+pairup is not set up: tell the user to run pairup's `install.sh` and restart.
 
-2. Run:
+1. Write the brief (markdown). Be complete; the subagent has not seen this
+   conversation:
+   - the goal, in the user's words;
+   - the design as agreed: components, data flow, interfaces, names, and why;
+     the alternatives that were rejected and why;
+   - the plan: ordered steps, each with the files it touches (repo-relative)
+     and a rough size;
+   - constraints and preferences the user stated (style, libraries, testing,
+     things not to touch);
+   - open questions the implementer must decide or ask the user about.
 
-   ```bash
-   pairup handoff ${CLAUDE_SESSION_ID}
-   ```
+2. Call the pairup `start` tool with `brief`, `mode: "implement"`, a short
+   `title` and `project` (the absolute path of the repository).
 
-   Run it exactly like that, also in opencode, where the variable is empty and
-   pairup finds the session itself. If the user named a model for the
-   implementation, add `--model <name>` (opencode: `provider/model`).
+3. Start the subagent exactly as the result says: in the background, with the
+   prompt it gives you. Don't wait for it.
 
-3. Relay what the command printed: either where neovim opened, or the
-   command the user should run in a new terminal window. Then stop. This
-   session stays as it is, so the user can come back to the design discussion.
+4. Tell the user in two lines: where it opened (or that they need to run
+   `:Pairup <id>` in their editor), and that implementation starts when they
+   press play there. They can keep talking to you here.
+
+5. While it runs, don't change the code yourself. When the user changes the
+   design with you, call the pairup `relay` tool with the session id and what
+   changed (and whether the subagent should adjust, re-plan or start over).
+   Use `status` when the user asks how it's going. When the subagent finishes,
+   tell the user in a few lines what it reported.

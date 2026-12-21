@@ -135,6 +135,11 @@ function M.show(a, reply)
   if not vim.uv.fs_stat(path) and vim.fn.bufexists(path) == 0 then return reply('File does not exist: ' .. path, true) end
   local buf = U.file_buf(path)
   local n = api.nvim_buf_line_count(buf)
+  if (tonumber(a.start_line) or 1) > n or (tonumber(a.end_line) or 0) > n + 1 then
+    -- usually line numbers from a `cat -n` over several files, or from memory
+    return reply(('%s has only %d lines, so lines %s-%s do not exist. Re-read the file on its own and '
+      .. 'take the line numbers from that.'):format(U.relpath(path), n, tostring(a.start_line), tostring(a.end_line)), true)
+  end
   local s = math.max(1, math.min(n, tonumber(a.start_line) or 1))
   local e = math.max(s, math.min(n, tonumber(a.end_line) or s))
   if a.node and S.diagram and not S.diagram.render.boxes[tostring(a.node)] then
@@ -174,9 +179,9 @@ function M.next()
     return M.render_stop(S.stop_view + 1)
   end
   if S.show_waiter then return S.show_waiter() end
+  if S.finished then return ui.notify('the tour is over; ask a follow-up (chat), switch modes or end the session') end
   if S.chat_waiter then return require('pairup').continue() end
-  if S.busy then return ui.notify('the agent is preparing the next stop') end
-  ui.notify('no stop is waiting; ask the agent something (chat) or switch modes')
+  ui.notify('the agent is preparing the next stop')
 end
 
 function M.prev()

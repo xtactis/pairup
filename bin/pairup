@@ -1,233 +1,623 @@
 #!/usr/bin/env python3
-"""pairup: hand a Claude Code design session off to neovim for live implementation.
+"""pairup: let a coding agent (Claude Code, opencode) work in your editor.
 
-  pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR] [--mode tour]
-                                             record the handoff and open neovim: a neovim already
-                                             open in that repo, else a new herdr tab / tmux window,
-                                             else print the command to run
-  pairup tour <session-id> [...]             same, but for a guided tour of the code (read-only)
-  pairup open [<session-id>]                 start neovim on a handoff (runs in the current terminal)
-  pairup list                                recent handoffs
+  pairup mcp       the MCP server; your agent harness starts it (see install.sh)
+  pairup doctor    check that this environment can reach your editors
+  pairup list      editors and sessions on this machine
+  pairup install [claude] [opencode] [--dry-run]
+                   install the pairup subagent and register `pairup mcp`
+
+The MCP server runs wherever the harness runs it, so inside whatever sandbox
+the harness is in. Files are only shown or changed in the editor after this
+process has checked that it may read (or write) them itself.
 """
 import glob
 import json
 import os
-import shlex
-import shutil
+import secrets
+import socket
 import subprocess
 import sys
+import threading
 import time
 
-STATE = os.environ.get("PAIRUP_STATE_DIR") or os.path.join(
-    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pairup")
-HANDOFFS = os.path.join(STATE, "handoffs")
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+VERSION = "0.3"
+WAIT = float(os.environ.get("PAIRUP_WAIT_S", 23 * 3600))  # longest wait for an editor / the user
 
 
-def die(msg):
-    print(f"pairup: {msg}", file=sys.stderr)
-    sys.exit(1)
+# Where editors and sessions meet -----------------------------------------------
+def socket_dir():
+    """(directory, where the setting came from). The editor plugin resolves it the same way."""
+    d = os.environ.get("PAIRUP_SOCKET_DIR")
+    if d:
+        return os.path.expanduser(d), "PAIRUP_SOCKET_DIR"
+    x = os.environ.get("XDG_RUNTIME_DIR")
+    if x:
+        return os.path.join(x, "pairup"), "XDG_RUNTIME_DIR"
+    user = os.environ.get("USER") or str(os.getuid())
+    return "/tmp/pairup-" + user, "default"
 
 
-def find_transcript(session):
-    hits = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session}.jsonl"))
-    return hits[0] if hits else None
+def ensure_dir():
+    d = socket_dir()[0]
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
 
 
-def session_cwd(transcript):
-    """The project dir is the cwd recorded on the transcript's first entries."""
-    with open(transcript, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                cwd = json.loads(line).get("cwd")
-            except ValueError:
-                continue
-            if cwd:
-                return cwd
+_log = None
+
+
+def log(msg):
+    """Append to <socket dir>/mcp-<pid>.log (PAIRUP_LOG=0 turns it off)."""
+    global _log
+    if os.environ.get("PAIRUP_LOG") == "0":
+        return
+    try:
+        if _log is None:
+            _log = open(os.path.join(ensure_dir(), "mcp-%d.log" % os.getpid()), "a", buffering=1)
+        _log.write(time.strftime("%H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, data):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def session_file(sid):
+    return os.path.join(socket_dir()[0], "session-%s.json" % sid)
+
+
+def terminal_tab():
+    """An id for the terminal tab/window this process runs in, if it can tell."""
+    if os.environ.get("HERDR_TAB_ID"):
+        return "herdr:" + os.environ["HERDR_TAB_ID"]
+    if os.environ.get("TMUX_PANE"):
+        try:
+            r = subprocess.run(["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], "#{window_id}"],
+                               capture_output=True, text=True, timeout=3)
+            if r.returncode == 0 and r.stdout.strip():
+                return "tmux:" + r.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
     return None
 
 
-def run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+# Talking to an editor ------------------------------------------------------------
+class EditorGone(Exception):
+    pass
 
 
-def git_root(path):
-    r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else os.path.realpath(path)
+class Editor:
+    """One connection to an editor's socket: JSON lines, requests matched by id."""
 
+    def __init__(self, path, timeout=3):
+        self.path = path
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        self.sock.connect(path)
+        self.sock.settimeout(None)
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.next_id = 0
+        self.closed = False
+        threading.Thread(target=self._read, daemon=True).start()
 
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, TypeError):
-        return False
-
-
-def running_nvims():
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/pairup-{os.environ.get('USER', 'user')}"
-    out = []
-    for p in glob.glob(os.path.join(base, "pairup", "nvim-*.json")):
+    def _read(self):
         try:
-            with open(p) as f:
-                info = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if alive(info.get("pid")) and os.path.exists(info.get("server", "")):
-            out.append(info)
-        else:
+            for line in self.sock.makefile("rb"):
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                slot = self.pending.pop(msg.get("id"), None)
+                if slot:
+                    slot[1] = msg
+                    slot[0].set()
+        except OSError:
+            pass
+        self.closed = True
+        for slot in list(self.pending.values()):
+            slot[0].set()
+
+    def request(self, method, params, timeout=None):
+        with self.lock:
+            if self.closed:
+                raise EditorGone()
+            self.next_id += 1
+            rid = self.next_id
+            slot = [threading.Event(), None]
+            self.pending[rid] = slot
             try:
-                os.remove(p)
+                self.sock.sendall((json.dumps({"id": rid, "method": method, "params": params}) + "\n").encode())
             except OSError:
-                pass
+                self.closed = True
+                raise EditorGone()
+        if not slot[0].wait(timeout):
+            self.pending.pop(rid, None)
+            raise TimeoutError()
+        if slot[1] is None:
+            raise EditorGone()
+        if "error" in slot[1]:
+            raise RuntimeError(slot[1]["error"].get("message", "editor error"))
+        return slot[1].get("result")
+
+    def close(self):
+        self.closed = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def editors():
+    """Registered editors that answer, each {info..., 'conn': Editor}."""
+    out = []
+    for f in sorted(glob.glob(os.path.join(socket_dir()[0], "editor-*.json"))):
+        info = read_json(f)
+        if not info or not info.get("socket"):
+            continue
+        try:
+            conn = Editor(info["socket"], timeout=1)
+            info.update(conn.request("ping", {}, timeout=3) or {})
+            info["conn"] = conn
+            out.append(info)
+        except (OSError, EditorGone, TimeoutError, RuntimeError):
+            # stale: the editor is gone (or not reachable from here)
+            info["error"] = "not reachable"
+            info["conn"] = None
+            out.append(info)
     return out
 
 
-def focus_pane(info):
-    """Bring the terminal pane holding a neovim instance to the front."""
-    if info.get("herdr_pane") and shutil.which("herdr"):
-        r = run(["herdr", "pane", "get", info["herdr_pane"]])
+def overlaps(a, b):
+    a, b = os.path.realpath(a).rstrip("/") + "/", os.path.realpath(b).rstrip("/") + "/"
+    return a.startswith(b) or b.startswith(a)
+
+
+def pick_editor(project):
+    """The editor a new session should go to, if the choice is clear: (editor, why) or (None, why)."""
+    eds = [e for e in editors() if e.get("conn")]
+    free = [e for e in eds if not e.get("session")]
+    tab = terminal_tab()
+    def done(choice, why):
+        for e in eds:
+            if e is not choice:
+                e["conn"].close()
+        return choice, why
+    if tab:
+        same = [e for e in free if e.get("tab") == tab]
+        near = [e for e in same if overlaps(e.get("cwd") or "/", project)]
+        if len(same) == 1:
+            return done(same[0], "the editor in this terminal tab")
+        if len(near) == 1:
+            return done(near[0], "the editor in this terminal tab open on this project")
+        if same:
+            return done(None, "%d editors in this terminal tab" % len(same))
+        if any(e.get("tab") for e in free):
+            # editors elsewhere: don't pull one into this session unasked
+            return done(None, "no free editor in this terminal tab")
+    near = [e for e in free if overlaps(e.get("cwd") or "/", project)]
+    if len(near) == 1:
+        return done(near[0], "the only editor open on this project")
+    if not eds:
+        return done(None, "no editor with pairup is running (or none is reachable from here)")
+    return done(None, "%d editors could be the one" % len(near) if near else "no free editor is open on this project")
+
+
+# The MCP server -------------------------------------------------------------------
+def load_tools():
+    with open(os.path.join(ROOT, "share", "tools.json")) as f:
+        t = json.load(f)
+    editor = []
+    for d in t["editor"]:
+        d = json.loads(json.dumps(d))
+        sch = d["inputSchema"]
+        sch.setdefault("properties", {})["session"] = {
+            "type": "string", "description": "Your pairup session id (from your instructions)."}
+        sch["required"] = ["session"] + sch.get("required", [])
+        editor.append(d)
+    return t["main"], editor
+
+
+ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def new_id():
+    while True:
+        sid = "".join(secrets.choice(ALPHABET) for _ in range(4))
+        if not os.path.exists(session_file(sid)):
+            return sid
+
+
+def kickoff(mode):
+    if mode == "tour":
+        return ("MODE: tour. Give the user a guided tour of the code that answers the brief, following "
+                "the tour rules: explore quietly first, then call the pairup diagram, plan and show tools.")
+    return ("MODE: implement. Implement the design in the brief, following the implement rules: "
+            "narrate, then call the pairup plan tool first.")
+
+
+class Server:
+    def __init__(self):
+        self.main_defs, self.editor_defs = load_tools()
+        self.editor_names = {d["name"] for d in self.editor_defs}
+        self.conns = {}  # session id -> Editor
+        self.lock = threading.Lock()
+        self.out_lock = threading.Lock()
+
+    # plumbing
+    def send(self, obj):
+        with self.out_lock:
+            sys.stdout.write(json.dumps(obj) + "\n")
+            sys.stdout.flush()
+
+    def run(self):
+        for line in sys.stdin:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if "method" not in msg or msg.get("id") is None:
+                continue  # notifications, and responses we never asked for
+            threading.Thread(target=self.handle, args=(msg,), daemon=True).start()
+
+    def handle(self, msg):
+        rid, method, params = msg["id"], msg["method"], msg.get("params") or {}
         try:
-            tab = json.loads(r.stdout)["result"]["pane"]["tab_id"]
-            run(["herdr", "tab", "focus", tab])
-            return True
-        except (ValueError, KeyError, TypeError):
-            return False
-    if info.get("tmux_pane") and shutil.which("tmux"):
-        run(["tmux", "select-window", "-t", info["tmux_pane"]])
-        run(["tmux", "select-pane", "-t", info["tmux_pane"]])
-        return True
-    return False
+            if method == "initialize":
+                res = {
+                    "protocolVersion": params.get("protocolVersion") or "2025-06-18",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "pairup", "version": VERSION},
+                }
+            elif method == "tools/list":
+                res = {"tools": self.main_defs + self.editor_defs}
+            elif method == "tools/call":
+                name, args = params.get("name"), params.get("arguments") or {}
+                t0 = time.time()
+                log("call %s %s" % (name, json.dumps(args)[:200]))
+                text, err = self.call(name, args)
+                log("  %s %s after %.1fs: %s" % (name, "ERROR" if err else "ok", time.time() - t0, (text or "")[:160].replace("\n", " ")))
+                res = {"content": [{"type": "text", "text": text}], "isError": bool(err)}
+            elif method == "ping":
+                res = {}
+            else:
+                return self.send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown method " + str(method)}})
+        except Exception as e:  # never take the harness down
+            res = {"content": [{"type": "text", "text": "pairup internal error: %r" % e}], "isError": True}
+        self.send({"jsonrpc": "2.0", "id": rid, "result": res})
 
+    def call(self, name, a):
+        if name in ("start", "relay", "status", "doctor"):
+            return getattr(self, "t_" + name)(a)
+        if name not in self.editor_names:
+            return "unknown tool %s" % name, True
+        sid = str(a.pop("session", "") or "")
+        sess = read_json(session_file(sid)) if sid else None
+        if not sess:
+            return ("unknown pairup session %r; pass the session id from your instructions" % sid), True
+        if name == "brief":
+            return self.brief(sess), False
+        if "path" in a:
+            path, problem = self.check_path(sess, name, a["path"])
+            if problem:
+                return problem, True
+            a["path"] = path
+        return self.forward(sid, "call", {"session": sid, "tool": name, "args": a})
 
-def reuse_nvim(cwd, session):
-    root = git_root(cwd)
-    for info in running_nvims():
-        if info.get("busy") or git_root(info.get("cwd") or "/") != root:
-            continue
-        nvim = os.environ.get("PAIRUP_NVIM", "nvim")
-        r = run([nvim, "--server", info["server"], "--remote-expr",
-                 f"luaeval('require(\"pairup.instance\").remote_start(_A)', '{session}')"])
-        if r.returncode == 0:
-            return info
-    return None
-
-
-def open_in_herdr(cwd, launch):
-    r = run(["herdr", "tab", "create", "--cwd", cwd, "--label", "pairup", "--focus"])
-    if r.returncode != 0:
-        return f"herdr tab create failed: {r.stderr.strip() or r.stdout.strip()}"
-    try:
-        pane = json.loads(r.stdout)["result"]["root_pane"]["pane_id"]
-    except (ValueError, KeyError, TypeError):
-        return f"unexpected herdr reply: {r.stdout.strip()[:200]}"
-    r = run(["herdr", "pane", "run", pane, launch])
-    if r.returncode != 0:
-        return f"herdr pane run failed: {r.stderr.strip()}"
-    return None
-
-
-def open_in_tmux(cwd, launch):
-    r = run(["tmux", "new-window", "-c", cwd, "-n", "pairup", launch])
-    return None if r.returncode == 0 else f"tmux new-window failed: {r.stderr.strip()}"
-
-
-def opt(args, name, default=None):
-    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
-
-
-def cmd_handoff(args):
-    session = args[0] if args and not args[0].startswith("-") else ""
-    model, agent, cwd = opt(args, "--model"), opt(args, "--agent"), opt(args, "--cwd")
-    mode = opt(args, "--mode", "implement")
-    if mode not in ("implement", "tour"):
-        die("--mode is implement or tour")
-    # Called from inside an agent: work out which one. The skill passes
-    # ${CLAUDE_SESSION_ID}, which Claude Code substitutes and opencode doesn't.
-    if not agent:
-        if os.environ.get("OPENCODE") == "1" or session.startswith("ses_"):
-            agent = "opencode"
+    # main-agent tools
+    def t_start(self, a):
+        try:
+            d = ensure_dir()
+        except OSError as e:
+            return "pairup cannot use its socket directory %s: %s. Run the doctor tool." % (socket_dir()[0], e), True
+        mode = a.get("mode") if a.get("mode") in ("implement", "tour") else "implement"
+        project = os.path.abspath(os.path.expanduser(a.get("project") or os.getcwd()))
+        if not os.path.isdir(project):
+            return "project %s is not a directory (from here)" % project, True
+        sid = new_id()
+        sess = {
+            "id": sid, "mode": mode, "title": a.get("title") or "", "brief": a.get("brief") or "",
+            "updates": [], "project": project, "created": time.time(), "tab": terminal_tab(),
+            "harness_pid": os.getppid(), "editor": None,
+        }
+        write_json(session_file(sid), sess)
+        ed, why = pick_editor(project)
+        log("start %s (%s) in %s, tab %s: %s" % (sid, mode, project, sess["tab"], why))
+        where = None
+        if ed:
+            try:
+                ed["conn"].request("attach", {k: sess[k] for k in ("id", "mode", "title", "brief", "project")}, timeout=10)
+                sess["editor"] = ed["socket"]
+                write_json(session_file(sid), sess)
+                with self.lock:
+                    self.conns[sid] = ed["conn"]
+                where = "%s in %s (%s)" % (ed.get("kind", "editor"), ed.get("cwd"), why)
+            except (EditorGone, TimeoutError, RuntimeError) as e:
+                ed["conn"].close()
+                why = "the editor refused: %s" % e
+        lines = ["pairup session `%s` (%s) is ready." % (sid, mode)]
+        if where:
+            lines.append("It is open in the user's %s." % where)
         else:
-            agent = "claude"
-    if agent == "opencode" and not session.startswith("ses_"):
-        session = os.environ.get("OPENCODE_SESSION_ID", "")
-    if not session:
-        die("usage: pairup handoff <session-id> [--model M] [--agent claude|opencode] [--cwd DIR] [--mode tour]")
-    transcript = None
-    if agent == "claude":
-        transcript = find_transcript(session)
-        if not transcript:
-            die(f"no transcript for session {session} under ~/.claude/projects")
-        cwd = cwd or session_cwd(transcript)
-    cwd = os.path.realpath(cwd or os.environ.get("PWD") or os.getcwd())
-    os.makedirs(HANDOFFS, exist_ok=True)
-    with open(os.path.join(HANDOFFS, f"{session}.json"), "w") as f:
-        json.dump({"session": session, "cwd": cwd, "model": model, "transcript": transcript,
-                   "created": time.time(), "agent": agent, "mode": mode,
-                   # where the design session lives, for :PairupBack
-                   "herdr_pane": os.environ.get("HERDR_PANE_ID"), "tmux_pane": os.environ.get("TMUX_PANE")},
-                  f, indent=2)
+            lines.append("No editor attached yet (%s). Tell the user to run `:Pairup %s` in the neovim they want "
+                         "to use. The subagent waits for that at its first editor step." % (why, sid))
+        lines += [
+            "",
+            "Now start the `pairup` subagent in the background (Claude Code: Agent tool, subagent_type \"pairup\", "
+            "run_in_background true; opencode: the subagent tool with agent \"pairup\") with this prompt:",
+            "",
+            "    pairup session %s in %s. Call the pairup brief tool with session \"%s\" first." % (sid, project, sid),
+            "",
+            "Don't wait for it. Tell the user it's running, then keep talking with them. If the design changes, "
+            "call the pairup relay tool (session %s) with what changed; don't change the code yourself." % sid,
+        ]
+        return "\n".join(lines), False
 
-    start = ("The tour starts by itself; press <leader>pn there for each next stop."
-             if mode == "tour" else "Press <leader>pp or :PairupPlay there to start.")
-    reused = reuse_nvim(cwd, session)
-    if reused:
-        focus_pane(reused)
-        print(f"Opened in the neovim already running in this repo (pid {reused['pid']}), in a new tab. {start}")
-        return
+    def t_relay(self, a):
+        sid = str(a.get("session") or "")
+        sess = read_json(session_file(sid))
+        if not sess:
+            return "unknown pairup session %r" % sid, True
+        msg = a.get("message") or ""
+        sess["updates"].append({"at": time.time(), "text": msg})
+        write_json(session_file(sid), sess)
+        try:
+            conn = self.editor_for(sid, wait=False)
+            if conn:
+                conn.request("relay", {"session": sid, "message": msg}, timeout=10)
+                return "Relayed; the subagent gets it at its next step in the editor.", False
+        except (EditorGone, TimeoutError, RuntimeError):
+            pass
+        return "Saved to the brief; no editor is attached right now, so the subagent sees it when it reads the brief.", False
 
-    launch = f"pairup open {session}"
-    err = None
-    if os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr"):
-        err = open_in_herdr(cwd, launch)
-        if not err:
-            print(f"Opened neovim in a new herdr tab (cwd {cwd}). {start}")
-            return
-    elif os.environ.get("TMUX") and shutil.which("tmux"):
-        err = open_in_tmux(cwd, launch)
-        if not err:
-            print(f"Opened neovim in a new tmux window (cwd {cwd}). {start}")
-            return
-    if err:
-        print(f"({err})")
-    print("Run this in a new terminal window:\n")
-    print(f"  cd {shlex.quote(cwd)} && {launch}")
+    def t_status(self, a):
+        sid = str(a.get("session") or "")
+        sess = read_json(session_file(sid))
+        if not sess:
+            return "unknown pairup session %r" % sid, True
+        try:
+            conn = self.editor_for(sid, wait=False)
+            if conn:
+                return (conn.request("status", {"session": sid}, timeout=10) or {}).get("text", ""), False
+        except (EditorGone, TimeoutError, RuntimeError):
+            pass
+        return "Session %s (%s) is not attached to an editor. The user can run `:Pairup %s`." % (sid, sess["mode"], sid), False
+
+    def t_doctor(self, _a):
+        return doctor_report(), False
+
+    # editor tools
+    def brief(self, sess):
+        parts = ["# Brief" + (" — " + sess["title"] if sess.get("title") else ""), "",
+                 "Project: " + sess["project"], "", sess["brief"]]
+        for u in sess.get("updates") or []:
+            parts += ["", "## Update from the main conversation (%s)" % time.strftime("%H:%M", time.localtime(u["at"])),
+                      "", u["text"]]
+        parts += ["", kickoff(sess["mode"])]
+        return "\n".join(parts)
+
+    def check_path(self, sess, tool, path):
+        """Check, from this process (so inside the agent's sandbox), that the agent may access path."""
+        p = os.path.normpath(os.path.join(sess["project"], os.path.expanduser(str(path))))
+        try:
+            if tool in ("read", "show"):
+                with open(p, "rb") as f:
+                    f.read(1)
+            elif tool in ("edit", "write"):
+                if os.path.exists(p):
+                    with open(p, "r+b"):
+                        pass
+                else:
+                    if tool == "edit":
+                        return p, "File does not exist: %s. Use write to create it." % p
+                    parent = os.path.dirname(p)
+                    while not os.path.isdir(parent):
+                        parent = os.path.dirname(parent)
+                    if not os.access(parent, os.W_OK):
+                        return p, "No write access to %s from the agent's environment, so pairup won't create %s there." % (parent, p)
+        except IsADirectoryError:
+            return p, "%s is a directory; list it with the shell (ls)." % p
+        except FileNotFoundError:
+            return p, "File does not exist: %s" % p
+        except OSError as e:
+            verb = "read" if tool in ("read", "show") else "write"
+            return p, "The agent's environment may not %s %s (%s), so pairup won't do it in the editor either." % (verb, p, e.strerror)
+        return p, None
+
+    def editor_for(self, sid, wait=True):
+        deadline = time.time() + (WAIT if wait else 0)
+        while True:
+            with self.lock:
+                conn = self.conns.get(sid)
+                if conn and not conn.closed:
+                    return conn
+            sess = read_json(session_file(sid)) or {}
+            sockp = sess.get("editor")
+            if sockp:
+                try:
+                    conn = Editor(sockp, timeout=2)
+                    conn.request("hello", {"session": sid}, timeout=5)
+                    log("connected to the editor at %s for %s" % (sockp, sid))
+                    with self.lock:
+                        self.conns[sid] = conn
+                    return conn
+                except (OSError, EditorGone, TimeoutError, RuntimeError):
+                    pass
+            if time.time() >= deadline:
+                return None
+            time.sleep(1)
+
+    def forward(self, sid, method, params):
+        for _ in range(2):
+            conn = self.editor_for(sid)
+            if not conn:
+                return ("No editor is attached to pairup session %s. Ask the user (with your final answer) to run "
+                        "`:Pairup %s` in their editor." % (sid, sid)), True
+            try:
+                res = conn.request(method, params, timeout=WAIT)
+                return res.get("text", ""), res.get("isError", False)
+            except EditorGone:
+                log("editor for %s went away; waiting for it (or :Pairup %s)" % (sid, sid))
+                continue  # editor closed or restarted: wait for it to come back
+            except TimeoutError:
+                return "The editor did not answer in time.", True
+            except RuntimeError as e:
+                return str(e), True
+        return "The editor for session %s went away." % sid, True
 
 
-def cmd_open(args):
-    session = args[0] if args else None
-    if not session:
-        files = sorted(glob.glob(os.path.join(HANDOFFS, "*.json")), key=os.path.getmtime)
-        if not files:
-            die("no handoffs yet")
-        session = os.path.basename(files[-1])[:-5]
-    info = {}
-    path = os.path.join(HANDOFFS, f"{session}.json")
-    if os.path.exists(path):
-        with open(path) as f:
-            info = json.load(f)
-    cwd = info.get("cwd") or os.getcwd()
-    if os.path.isdir(cwd):
-        os.chdir(cwd)
-    nvim = os.environ.get("PAIRUP_NVIM", "nvim")
-    os.execvp(nvim, [nvim, "-c", f"Pairup {session}"])
+# doctor / list ------------------------------------------------------------------
+def doctor_report():
+    out = []
+    d, src = socket_dir()
+    out.append("pairup %s, python %s, pid %d, uid %d" % (VERSION, sys.version.split()[0], os.getpid(), os.getuid()))
+    out.append("socket dir: %s (from %s)" % (d, src))
+    if len(os.path.join(d, "editor-0000000.sock")) > 100:
+        out.append("  TOO LONG: unix socket paths are limited to ~108 bytes; set PAIRUP_SOCKET_DIR to a shorter directory")
+    try:
+        ensure_dir()
+        probe = os.path.join(d, ".probe-%d" % os.getpid())
+        with open(probe, "w"):
+            pass
+        os.remove(probe)
+        out.append("  writable: yes")
+    except OSError as e:
+        out.append("  writable: NO (%s)" % e)
+    out.append("terminal tab: %s" % (terminal_tab() or "unknown (no HERDR_TAB_ID or TMUX_PANE)"))
+    for k in ("PAIRUP_SOCKET_DIR", "XDG_RUNTIME_DIR", "HERDR_TAB_ID", "TMUX_PANE"):
+        out.append("  %s=%s" % (k, os.environ.get(k, "")))
+    out.append("cwd: %s" % os.getcwd())
+    eds = editors()
+    if not eds:
+        out.append("editors: none registered in %s" % d)
+        out.append("  (is an editor with pairup running? If it is, it uses a different socket dir than this process: "
+                   "set PAIRUP_SOCKET_DIR to the same path for both.)")
+    for e in eds:
+        state = e.get("error") or ("attached to session " + e["session"] if e.get("session") else "free")
+        tab = e.get("tab")
+        same = " (this tab)" if tab and tab == terminal_tab() else ""
+        out.append("editor pid %s: %s, cwd %s, tab %s%s" % (e.get("pid"), state, e.get("cwd"), tab or "?", same))
+        if e.get("conn"):
+            e["conn"].close()
+    sessions = sorted(glob.glob(os.path.join(d, "session-*.json")))
+    if sessions:
+        out.append("sessions: " + ", ".join(os.path.basename(s)[8:-5] for s in sessions))
+    return "\n".join(out)
 
 
-def cmd_list(_):
-    files = sorted(glob.glob(os.path.join(HANDOFFS, "*.json")), key=os.path.getmtime, reverse=True)
-    for p in files[:15]:
-        with open(p) as f:
-            info = json.load(f)
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(info.get("created", 0)))
-        print(f"{when}  {info.get('mode', 'implement'):9}  {info['session']}  {info.get('cwd')}")
+def cmd_list():
+    d = socket_dir()[0]
+    for e in editors():
+        print("editor  pid %-8s %-10s %s" % (e.get("pid"), e.get("error") or e.get("session") or "free", e.get("cwd")))
+        if e.get("conn"):
+            e["conn"].close()
+    for f in sorted(glob.glob(os.path.join(d, "session-*.json"))):
+        s = read_json(f) or {}
+        print("session %-4s %-9s %s  %s" % (s.get("id"), s.get("mode"), s.get("project"), s.get("title") or ""))
+
+
+AGENT_DESC = ("Works in the user's editor through the pairup tools: implements a design live, or gives a "
+              "guided code tour. Start it only as the pairup skills describe, with a session id from the "
+              "pairup start tool.")
+TIMEOUT_MS = 24 * 3600 * 1000
+
+
+def mcp_command():
+    link = os.path.expanduser("~/.local/bin/pairup")
+    return [link if os.path.exists(link) else os.path.realpath(__file__), "mcp"]
+
+
+def cmd_install(args):
+    """Install the `pairup` subagent and register `pairup mcp` with Claude Code and/or opencode."""
+    with open(os.path.join(ROOT, "agents", "rules.md")) as f:
+        rules = f.read()
+    _, editor_defs = load_tools()
+    names = [d["name"] for d in editor_defs]
+    want = set(a for a in args if not a.startswith("-")) or {"claude", "opencode"}
+    dry = "--dry-run" in args
+    cmd = mcp_command()
+
+    def write(path, text):
+        print(("would write " if dry else "wrote ") + path)
+        if not dry:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+    if "claude" in want and (shutil_which("claude") or os.path.isdir(os.path.expanduser("~/.claude"))):
+        tools = ["Bash", "Read", "Grep", "Glob", "WebFetch", "WebSearch"] + ["mcp__pairup__" + n for n in names]
+        write(os.path.expanduser("~/.claude/agents/pairup.md"),
+              "---\nname: pairup\ndescription: %s\ntools: %s\nmodel: inherit\n---\n\n%s" % (AGENT_DESC, ", ".join(tools), rules))
+        spec = json.dumps({"type": "stdio", "command": cmd[0], "args": cmd[1:], "timeout": TIMEOUT_MS})
+        if shutil_which("claude"):
+            print(("would run " if dry else "") + "claude mcp add-json -s user pairup " + spec)
+            if not dry:
+                subprocess.run(["claude", "mcp", "remove", "-s", "user", "pairup"], capture_output=True)
+                r = subprocess.run(["claude", "mcp", "add-json", "-s", "user", "pairup", spec], capture_output=True, text=True)
+                print((r.stdout + r.stderr).strip())
+        else:
+            print("claude not on PATH: register the MCP server yourself: claude mcp add-json -s user pairup '%s'" % spec)
+
+    oc_dir = os.path.expanduser("~/.config/opencode")
+    if "opencode" in want and os.path.isdir(oc_dir):
+        write(os.path.join(oc_dir, "agents", "pairup.md"),
+              "---\ndescription: %s\nmode: subagent\npermission:\n  edit: deny\n  pairup_start: deny\n  pairup_relay: deny\n---\n\n%s"
+              % (AGENT_DESC, rules))
+        entry = {"type": "local", "command": cmd, "timeout": TIMEOUT_MS, "codemode": False}
+        conf = os.path.join(oc_dir, "opencode.json")
+        try:
+            with open(conf) as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            data = {"$schema": "https://opencode.ai/config.json"}
+        except ValueError:
+            data = None
+        if data is None:
+            print("%s is not plain JSON (comments?); add this under \"mcp\" yourself:\n  \"pairup\": %s"
+                  % (conf, json.dumps(entry)))
+        elif data.get("mcp", {}).get("pairup") == entry:
+            print("opencode: pairup MCP server already registered in " + conf)
+        else:
+            data.setdefault("mcp", {})["pairup"] = entry
+            print(("would add" if dry else "added") + " the pairup MCP server to " + conf)
+            if not dry:
+                write_json(conf, data)
+    print("Restart Claude Code to pick up the MCP server and the pairup subagent. For opencode, restart the "
+          "background service too (`opencode service restart`): it keeps the config of directories it has seen.")
+
+
+def shutil_which(name):
+    import shutil
+    return shutil.which(name)
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
-        print(__doc__)
-        return
-    cmd, args = sys.argv[1], sys.argv[2:]
-    {"handoff": cmd_handoff, "tour": lambda a: cmd_handoff(a + ["--mode", "tour"]),
-     "open": cmd_open, "list": cmd_list}.get(cmd, lambda _: die(f"unknown command {cmd}"))(args)
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "mcp":
+        Server().run()
+    elif cmd == "doctor":
+        print(doctor_report())
+    elif cmd == "list":
+        cmd_list()
+    elif cmd == "install":
+        cmd_install(sys.argv[2:])
+    else:
+        print(__doc__.strip())
+        sys.exit(0 if cmd in ("-h", "--help", "help") else 2)
 
 
 if __name__ == "__main__":

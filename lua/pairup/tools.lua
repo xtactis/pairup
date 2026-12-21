@@ -1,4 +1,5 @@
--- The agent's toolset, served over MCP. Each tool answers via reply(text, is_error).
+-- The editor tools (definitions: share/tools.json). `pairup mcp` forwards calls
+-- here after checking paths; each tool answers via reply(text, is_error).
 local S = require('pairup.state')
 local U = require('pairup.util')
 local ui = require('pairup.ui')
@@ -8,181 +9,6 @@ local prompt = require('pairup.prompt')
 local api = vim.api
 
 local M = {}
-
-local str = { type = 'string' }
-local int = { type = 'integer' }
-
-M.defs = {
-  {
-    name = 'plan',
-    description = 'Set or extend the plan shown in the user\'s plan panel. Implement mode: call this '
-        .. 'before writing code; each item is one step and lists the files you expect to touch '
-        .. '(paths relative to the project root, or absolute); edits to files outside the plan are '
-        .. 'flagged to the user. Tour mode: the outline of the tour, one item per stop or group of '
-        .. 'stops, with the files it shows.',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        items = {
-          type = 'array',
-          items = {
-            type = 'object',
-            properties = {
-              id = { type = 'string', description = 'Optional stable id; defaults to its position.' },
-              title = str,
-              files = { type = 'array', items = str },
-            },
-            required = { 'title', 'files' },
-          },
-        },
-        mode = { type = 'string', enum = { 'replace', 'append' }, description = 'Default: replace.' },
-      },
-      required = { 'items' },
-    },
-  },
-  {
-    name = 'check',
-    description = 'Update the status of a plan item (active when you start it, done when finished).',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        id = str,
-        status = { type = 'string', enum = { 'pending', 'active', 'done', 'dropped' } },
-        note = { type = 'string', description = 'Optional one-line note shown to the user.' },
-      },
-      required = { 'id', 'status' },
-    },
-  },
-  {
-    name = 'read',
-    description = 'Read a file. It opens in a reference split on the user\'s screen with the focus '
-        .. 'range highlighted. Returns numbered lines (cat -n format). Reads the editor buffer, so '
-        .. 'it includes any unsaved changes the user made.',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        path = str,
-        offset = { type = 'integer', description = 'First line to return (1-based). Default 1.' },
-        limit = { type = 'integer', description = 'Number of lines to return. Default 2000.' },
-        focus_start = { type = 'integer', description = 'First line of the segment that matters.' },
-        focus_end = int,
-        why = { type = 'string', description = 'A few words on why you are reading this, shown to the user.' },
-        pin = { type = 'boolean', description = 'Keep this split on screen (e.g. an interface you are coding against).' },
-      },
-      required = { 'path' },
-    },
-  },
-  {
-    name = 'edit',
-    description = 'Replace old_string with new_string in a file; the change is typed out live in '
-        .. 'the user\'s editor and saved when done. old_string must match exactly (including '
-        .. 'whitespace) and be unique unless replace_all is set. Keep each edit one coherent change.',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        path = str,
-        old_string = str,
-        new_string = str,
-        replace_all = { type = 'boolean' },
-      },
-      required = { 'path', 'old_string', 'new_string' },
-    },
-  },
-  {
-    name = 'write',
-    description = 'Create a file (or replace its whole content); typed out live and saved. Prefer '
-        .. 'edit for existing files.',
-    inputSchema = {
-      type = 'object',
-      properties = { path = str, content = str },
-      required = { 'path', 'content' },
-    },
-  },
-  {
-    name = 'log_decision',
-    description = 'Record a decision you made while implementing that was not settled in the '
-        .. 'design: a workaround for a blocker, an API choice, a deviation, a trade-off.',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        decision = str,
-        why = str,
-        alternatives = { type = 'string', description = 'What else you considered, briefly.' },
-      },
-      required = { 'decision', 'why' },
-    },
-  },
-  {
-    name = 'diagram',
-    description = 'Tour mode: draw a box-and-arrow diagram of the code being explained (components, '
-        .. 'functions, data stores, external services; arrows for calls or data flow). It is laid out '
-        .. 'automatically, top to bottom, and stays on screen beside the code; the box for the current '
-        .. 'stop is highlighted. Keep it to about 4-12 nodes with short labels. Calling it again '
-        .. 'replaces the diagram.',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        title = str,
-        nodes = {
-          type = 'array',
-          items = {
-            type = 'object',
-            properties = {
-              id = { type = 'string', description = 'Short id, used by show(node=...).' },
-              label = { type = 'string', description = 'What it is, a few words.' },
-              detail = { type = 'string', description = 'Optional dim second line, e.g. the file or function.' },
-            },
-            required = { 'id', 'label' },
-          },
-        },
-        edges = {
-          type = 'array',
-          items = {
-            type = 'object',
-            properties = {
-              from = str, to = str,
-              label = { type = 'string', description = 'Optional, one or two words (e.g. "on error").' },
-            },
-            required = { 'from', 'to' },
-          },
-        },
-      },
-      required = { 'nodes', 'edges' },
-    },
-  },
-  {
-    name = 'show',
-    description = 'Tour mode: take the user to one stop of the tour. Opens the file with lines '
-        .. 'start_line..end_line highlighted, shows your explanation beside it, highlights the diagram '
-        .. 'node and marks the outline item. Then WAITS while the user reads: it returns when they press '
-        .. 'next (go on to the next stop) or ask a question (answer it with say).',
-    inputSchema = {
-      type = 'object',
-      properties = {
-        path = str,
-        start_line = int,
-        end_line = int,
-        title = { type = 'string', description = 'Short name for this stop.' },
-        explanation = { type = 'string', description = 'What this code does, why it matters in the bigger '
-            .. 'picture and how it connects to the previous stop. Markdown; refer to names and lines.' },
-        node = { type = 'string', description = 'Id of the diagram node this stop is about.' },
-        item = { type = 'string', description = 'Id of the outline (plan) item this stop belongs to.' },
-      },
-      required = { 'path', 'start_line', 'end_line', 'explanation' },
-    },
-  },
-  {
-    name = 'say',
-    description = 'Talk to the user in the chat window: answer them after they interrupted you, or '
-        .. 'ask a question you need decided. Blocks ALL work until they reply; returns their reply, or '
-        .. 'a note that they want you to continue. Never use it for status updates; narrate those.',
-    inputSchema = {
-      type = 'object',
-      properties = { message = str },
-      required = { 'message' },
-    },
-  },
-}
 
 local function exists(path)
   return vim.uv.fs_stat(path) ~= nil
@@ -194,7 +20,7 @@ local function count_nl(s)
 end
 
 local function decisions_file()
-  local d = S.state_dir() .. '/sessions/' .. (S.fork_id or S.session or 'unknown')
+  local d = S.state_dir() .. '/sessions/' .. (S.session or 'unknown')
   vim.fn.mkdir(d, 'p')
   return d .. '/decisions.md'
 end
@@ -424,6 +250,31 @@ function M.impl.say(a, reply)
   S.chat_waiter = function(msg) reply(msg) end
   ui.render()
   chat.open()
+end
+
+function M.impl.narrate(a, reply)
+  ui.narrate(a.text)
+  reply('Shown to the user.')
+end
+
+--- The agent finished; it waits here for a follow-up, a mode switch or the end.
+function M.impl.done(a, reply)
+  local summary = vim.trim(a.summary or '')
+  if S.mode == 'tour' then
+    for _, it in ipairs(S.plan) do if it.status == 'active' then it.status = 'done' end end
+  end
+  S.finished = true
+  ui.event('✔', 'finished' .. (summary ~= '' and (':\n' .. summary) or ''), 'PairupTitle')
+  if summary ~= '' then require('pairup.chat').append('agent', summary) end
+  local keys = require('pairup').config.keys or {}
+  ui.event('·', ('ask a follow-up with %s, switch modes with %s, or end the session with %s'):format(
+    keys.ask or ':PairupAsk', keys.mode or ':PairupTour/:PairupImplement', keys.stop or ':PairupEnd'), 'PairupTool')
+  S.chat_waiter = function(msg)
+    S.finished = false
+    ui.render()
+    reply(msg)
+  end
+  ui.render()
 end
 
 --- Dispatch one MCP tools/call.

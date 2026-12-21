@@ -5,6 +5,7 @@ vim.env.XDG_STATE_HOME = vim.fn.tempname()
 local S = require('pairup.state')
 local tools = require('pairup.tools')
 local typer = require('pairup.typer')
+vim.g.pairup_no_listen = true
 require('pairup').setup({ keys = {} })
 
 local dir = vim.fn.tempname()
@@ -113,6 +114,17 @@ typer.skip()
 vim.wait(500, function() return out ~= nil end, 10)
 ok(out and not out.err, 'skip finished')
 ok(readfile(dir .. '/src/a.lua'):find('return Mod %-%- skipped\n$'), 'skip content: ' .. readfile(dir .. '/src/a.lua'))
+
+-- two edits issued in parallel are typed one after the other (regression: one never returned)
+S.playing = true
+S.wpm = 6000
+local o1, o2
+local P = require('pairup')
+P.call('edit', { path = 'src/a.lua', old_string = 'local Mod = {}', new_string = 'local Mod = { v = 1 }' }, function(t, e) o1 = { t, e } end)
+P.call('write', { path = 'src/c.lua', content = 'return 3\n' }, function(t, e) o2 = { t, e } end)
+vim.wait(5000, function() return o1 ~= nil and o2 ~= nil end, 10)
+ok(o1 and not o1[2] and o2 and not o2[2], 'both parallel calls answered: ' .. vim.inspect({ o1, o2 }))
+ok(readfile(dir .. '/src/a.lua'):find('v = 1', 1, true) and readfile(dir .. '/src/c.lua') == 'return 3\n', 'both applied')
 
 -- multi-repo: a file in a second repo opens a second tab
 local dir2 = vim.fn.tempname()

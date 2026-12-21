@@ -1,0 +1,222 @@
+{
+  "main": [
+    {
+      "name": "start",
+      "description": "Start a pairup session: the `pairup` subagent implements a design live in the user's editor, or gives them a guided tour of code there, while you stay free to keep talking with the user. Use it only when the user asked for this (the pairup skills explain the steps). Pass a complete brief: the subagent knows only what the brief says. Returns a session id and how to start the subagent.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "brief": {
+            "type": "string",
+            "description": "Everything the subagent needs, in markdown: the goal in the user's words, the design as agreed (decisions and why, alternatives rejected), the plan with files, constraints and preferences the user stated, and open questions. For a tour: what the user wants to understand, the change they have in mind, and entry points you already know."
+          },
+          "mode": { "type": "string", "enum": ["implement", "tour"] },
+          "title": { "type": "string", "description": "A few words, shown in the editor." },
+          "project": { "type": "string", "description": "Absolute path of the project root. Default: your working directory." }
+        },
+        "required": ["brief", "mode"]
+      }
+    },
+    {
+      "name": "relay",
+      "description": "Send a message to the pairup subagent of a running session: a design change, an answer, or a correction from your conversation with the user. It is added to the session's brief and reaches the subagent at its next step in the editor.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session": { "type": "string" },
+          "message": { "type": "string", "description": "What changed and what the subagent should do about it (adjust, re-plan, or start over)." }
+        },
+        "required": ["session", "message"]
+      }
+    },
+    {
+      "name": "status",
+      "description": "Where a pairup session stands: mode, plan or tour outline with progress, whether it waits for the user, and recent activity.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "session": { "type": "string" } },
+        "required": ["session"]
+      }
+    },
+    {
+      "name": "doctor",
+      "description": "Check whether pairup can reach the user's editors from this environment (socket directory, editors found, terminal tab). Use when a session does not attach.",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ],
+  "editor": [
+    {
+      "name": "brief",
+      "description": "The brief for your session (from the user's main conversation) and any updates relayed since. Call it first.",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "narrate",
+      "description": "Tell the user, in the editor's side panel, what you are about to do and why. Write for a colleague watching over your shoulder: one to three plain, complete sentences, connected to the goal. Does not wait.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "plan",
+      "description": "Set or extend the plan shown in the user's plan panel. Implement mode: call this before writing code; each item is one step and lists the files you expect to touch (paths relative to the project root, or absolute); edits to files outside the plan are flagged to the user. Tour mode: the outline of the tour, one item per stop or group of stops, with the files it shows.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "description": "Optional stable id; defaults to its position." },
+                "title": { "type": "string" },
+                "files": { "type": "array", "items": { "type": "string" } }
+              },
+              "required": ["title", "files"]
+            }
+          },
+          "mode": { "type": "string", "enum": ["replace", "append"], "description": "Default: replace." }
+        },
+        "required": ["items"]
+      }
+    },
+    {
+      "name": "check",
+      "description": "Update the status of a plan item (active when you start it, done when finished).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string", "enum": ["pending", "active", "done", "dropped"] },
+          "note": { "type": "string", "description": "Optional one-line note shown to the user." }
+        },
+        "required": ["id", "status"]
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read a file. It opens in a reference split on the user's screen with the focus range highlighted. Returns numbered lines (cat -n format). Reads the editor buffer, so it includes any unsaved changes the user made.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "offset": { "type": "integer", "description": "First line to return (1-based). Default 1." },
+          "limit": { "type": "integer", "description": "Number of lines to return. Default 2000." },
+          "focus_start": { "type": "integer", "description": "First line of the segment that matters." },
+          "focus_end": { "type": "integer" },
+          "why": { "type": "string", "description": "A few words on why you are reading this, shown to the user." },
+          "pin": { "type": "boolean", "description": "Keep this split on screen (e.g. an interface you are coding against)." }
+        },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "edit",
+      "description": "Replace old_string with new_string in a file; the change is typed out live in the user's editor and saved when done. old_string must match exactly (including whitespace) and be unique unless replace_all is set. Keep each edit one coherent change.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "old_string": { "type": "string" },
+          "new_string": { "type": "string" },
+          "replace_all": { "type": "boolean" }
+        },
+        "required": ["path", "old_string", "new_string"]
+      }
+    },
+    {
+      "name": "write",
+      "description": "Create a file (or replace its whole content); typed out live and saved. Prefer edit for existing files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
+        "required": ["path", "content"]
+      }
+    },
+    {
+      "name": "log_decision",
+      "description": "Record a decision you made while implementing that was not settled in the design: a workaround for a blocker, an API choice, a deviation, a trade-off.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "decision": { "type": "string" },
+          "why": { "type": "string" },
+          "alternatives": { "type": "string", "description": "What else you considered, briefly." }
+        },
+        "required": ["decision", "why"]
+      }
+    },
+    {
+      "name": "diagram",
+      "description": "Tour mode: draw a box-and-arrow diagram of the code being explained (components, functions, data stores, external services; arrows for calls or data flow). It is laid out automatically, top to bottom, and stays on screen beside the code; the box for the current stop is highlighted. Keep it to about 4-12 nodes with short labels. Calling it again replaces the diagram.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "description": "Short id, used by show(node=...)." },
+                "label": { "type": "string", "description": "What it is, a few words." },
+                "detail": { "type": "string", "description": "Optional dim second line, e.g. the file or function." }
+              },
+              "required": ["id", "label"]
+            }
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": { "type": "string" },
+                "to": { "type": "string" },
+                "label": { "type": "string", "description": "Optional, one or two words (e.g. \"on error\")." }
+              },
+              "required": ["from", "to"]
+            }
+          }
+        },
+        "required": ["nodes", "edges"]
+      }
+    },
+    {
+      "name": "show",
+      "description": "Tour mode: take the user to one stop of the tour. Opens the file with lines start_line..end_line highlighted, shows your explanation beside it, highlights the diagram node and marks the outline item. Then WAITS while the user reads: it returns when they press next (go on to the next stop) or ask a question (answer it with say).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "start_line": { "type": "integer" },
+          "end_line": { "type": "integer" },
+          "title": { "type": "string", "description": "Short name for this stop." },
+          "explanation": { "type": "string", "description": "What this code does, why it matters in the bigger picture and how it connects to the previous stop. Markdown; refer to names and lines." },
+          "node": { "type": "string", "description": "Id of the diagram node this stop is about." },
+          "item": { "type": "string", "description": "Id of the outline (plan) item this stop belongs to." }
+        },
+        "required": ["path", "start_line", "end_line", "explanation"]
+      }
+    },
+    {
+      "name": "say",
+      "description": "Talk to the user in the editor's chat window: answer them after they interrupted you, or ask a question you need decided. Blocks until they reply; returns their reply, or a note that they want you to continue. Never use it for status updates; use narrate for those.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "message": { "type": "string" } },
+        "required": ["message"]
+      }
+    },
+    {
+      "name": "done",
+      "description": "Call when the work or the tour is finished, with a short summary (implement: what was built and what is left open; tour: the 3-5 things to remember and where to look next). It shows the summary and WAITS: it returns the user's follow-up (deal with it, then call done again), a mode switch, or a note that the user ended the session; only then finish.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "summary": { "type": "string" } },
+        "required": ["summary"]
+      }
+    }
+  ]
+}

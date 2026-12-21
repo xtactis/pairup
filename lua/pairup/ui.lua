@@ -84,7 +84,6 @@ function M.stream_end() stream = nil end
 function M.narrate(text, already_streamed)
   text = vim.trim(text or '')
   if text == '' then return end
-  require('pairup.back').capture(text)
   if not already_streamed then
     local lines = U.split_lines(text)
     table.insert(lines, 1, '')
@@ -108,16 +107,17 @@ function M.status_line()
   local tour = S.mode == 'tour'
   local nkey = okp and P.config and P.config.keys and P.config.keys.next
   nkey = nkey and nkey:gsub('<leader>', vim.g.mapleader == ' ' and '␣' or (vim.g.mapleader or '\\')) or ':PairupNext'
-  local st = not S.started and (S.playing and '▶ STARTING' or ('⏸ READY — press ' .. key))
+  local st = not S.session and '— no session'
+      or S.ended and '■ ENDED'
+      or S.disconnected and '⚠ AGENT DISCONNECTED'
+      or not S.started and (S.playing and '▶ STARTING' or ('⏸ READY — press ' .. key))
       or S.show_waiter and ('📖 YOUR TURN — ' .. nkey .. ' next')
+      or S.finished and '✔ DONE — ask a follow-up or end'
       or S.chat_waiter and '💬 WAITING FOR YOU'
-      or (not S.playing) and '⏸ PAUSED'
-      or S.busy and (tour and '… PREPARING' or '▶ WORKING') or '■ IDLE'
-  local model = S.model_actual or S.model or 'default model'
-  local cost = S.cost > 0 and ('  $%.2f'):format(S.cost) or ''
+      or (not S.playing) and (#S.held > 0 and '⏸ PAUSED (agent waiting)' or '⏸ PAUSED')
+      or (tour and '… PREPARING' or '▶ WORKING')
   local speed = tour and 'tour' or S.mult > 1 and ('%dwpm ×%d'):format(S.wpm, S.mult) or ('%dwpm'):format(S.wpm)
-  local research = (S.subagents or 0) > 0 and ('  🔎%d'):format(S.subagents) or ''
-  return ('%s  %s  %s%s%s'):format(st, speed, model, cost, research)
+  return ('%s  %s  %s'):format(st, speed, S.session and ('#' .. S.session) or '')
 end
 
 local function in_plan(rel)

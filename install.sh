@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Symlink pairup into place: CLI, neovim package, Claude Code skill.
+# Install pairup: CLI, neovim package, skills, the `pairup` subagent and the
+# MCP server registration for Claude Code and opencode.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 chmod +x "$here/bin/pairup"
@@ -14,5 +15,5 @@ if [ -d ~/.config/opencode ]; then
   ln -sfn "$here/skill/pairup" ~/.config/opencode/skills/pairup
   ln -sfn "$here/skill/pairup-tour" ~/.config/opencode/skills/pairup-tour
 fi
-ln -sfn "$here/bin/pairup-mcp-bridge" ~/.local/bin/pairup-mcp-bridge
-echo "installed: ~/.local/bin/pairup, nvim package 'pairup', skills 'pairup' and 'pairup-tour' (Claude Code + opencode)"
+rm -f ~/.local/bin/pairup-mcp-bridge # from older versions
+"$here/bin/pairup" install "$@"

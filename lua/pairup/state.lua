@@ -1,30 +1,29 @@
--- Shared mutable state for one pairup session (one per nvim instance).
+-- Shared mutable state for the pairup session attached to this editor.
 local M = {
-  session = nil,        -- design session id we fork from
-  fork_id = nil,        -- id of the forked implementation session (from init)
-  cwd = nil,            -- project dir of the design session
-  model = nil,          -- requested model (nil = whatever the session used)
-  model_actual = nil,   -- model reported by the agent
+  session = nil,        -- pairup session id (from `pairup mcp start`)
+  title = '',           -- short name, from the brief
+  brief = '',           -- the brief from the main conversation
+  updates = {},         -- { {at=, text=} } relayed from the main conversation since
+  cwd = nil,            -- project root
   wpm = 100,            -- typing speed
   mult = 1,             -- fast-forward multiplier
-  kind = 'claude',      -- which agent: 'claude' | 'opencode'
   mode = 'implement',   -- 'implement' (live typing) | 'tour' (read-only walkthrough)
-  handoff = {},         -- the handoff record (design pane, etc.)
-  auto_approve = false, -- tests only: approve every permission prompt
 
-  started = false,      -- agent process launched
-  busy = false,         -- agent turn in progress
+  started = false,      -- the user pressed play at least once (tours start by themselves)
   playing = false,      -- false = paused
+  links = 0,            -- connections from `pairup mcp` that serve this session
+  disconnected = false, -- every connection went away (the harness exited?)
+  finished = false,     -- the agent called done and waits for a follow-up
+  ended = false,        -- the user ended the session
   held = {},            -- tool-gate continuations waiting for resume
-  inbox = nil,          -- user message waiting to be delivered at the next tool boundary
+  inbox = nil,          -- message waiting to be delivered at the agent's next step
+  inbox_raw = false,    -- the inbox message is an instruction, not something to answer
   chatting = false,     -- chat modal session active (between :PairupAsk and :PairupContinue)
-  chat_waiter = nil,    -- say() continuation waiting for the user's reply
+  chat_waiter = nil,    -- say()/done() continuation waiting for the user's reply
+  waiting = false,      -- an edit/write/show/say/done call is in progress
+  wait_queue = {},      -- such calls issued in parallel, waiting their turn
   answering = false,    -- the user asked something; while paused, the agent may still look things up
-  cost = 0,
-  subagents = 0,        -- research agents currently running
 
-  post_notes = {},      -- tool id -> note to attach to that tool's result
-  bash_snaps = {},      -- tool id -> disk state before a shell command
   carry_note = nil,     -- note to deliver at the next tool boundary
   plan = {},            -- { {id=, title=, files={}, status=} }
   trail = {},           -- { {path=, kind='read'|'edit', lnum=} }
@@ -34,16 +33,15 @@ local M = {
   stop_view = nil,      -- tour: index of an earlier stop the user is looking back at
   show_waiter = nil,    -- tour: show() continuation waiting for "next"
   diagram = nil,        -- tour: { spec, render }
-  inbox_raw = false,    -- the inbox message is an instruction, not something to answer
 }
 
 function M.reset()
-  M.started, M.busy, M.playing = false, false, false
-  M.held, M.inbox, M.chatting, M.chat_waiter, M.answering = {}, nil, false, nil, false
-  M.plan, M.trail, M.touched = {}, {}, {}
-  M.post_notes, M.bash_snaps, M.carry_note, M.mult = {}, {}, nil, 1
-  M.fork_id, M.cost, M.subagents = nil, 0, 0
-  M.stops, M.stop_view, M.show_waiter, M.diagram, M.inbox_raw = {}, nil, nil, nil, false
+  M.session, M.title, M.brief, M.updates = nil, '', '', {}
+  M.started, M.playing, M.links, M.disconnected, M.finished, M.ended = false, false, 0, false, false, false
+  M.held, M.inbox, M.inbox_raw, M.chatting, M.chat_waiter, M.answering = {}, nil, false, false, nil, false
+  M.waiting, M.wait_queue = false, {}
+  M.plan, M.trail, M.touched, M.carry_note, M.mult = {}, {}, {}, nil, 1
+  M.stops, M.stop_view, M.show_waiter, M.diagram = {}, nil, nil, nil
   M.mode = 'implement'
 end
 

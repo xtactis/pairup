@@ -4,7 +4,8 @@ vim.g.loaded_pairup = true
 local function p() return require('pairup') end
 local cmd = vim.api.nvim_create_user_command
 
--- setup() runs with defaults unless the user called it from their config
+-- setup() runs with defaults unless the user called it from their config; it
+-- also starts listening for `pairup mcp`, so agents can find this editor
 vim.api.nvim_create_autocmd('VimEnter', {
   once = true,
   callback = function()
@@ -12,13 +13,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
   end,
 })
 
-local function model_complete()
-  local out
-  p().agent().list_models(function(m) out = m end)
-  return out or {}
-end
-
-cmd('Pairup', function(o) p().start(o.args) end, { nargs = '?', desc = 'Open a pairup session (latest handoff by default)' })
+cmd('Pairup', function(o) p().claim(o.args) end, { nargs = '?', desc = 'Attach a pairup session waiting for an editor' })
 cmd('PairupPlay', function() p().play() end, {})
 cmd('PairupPause', function() p().pause() end, {})
 cmd('PairupToggle', function() p().toggle() end, {})
@@ -30,14 +25,12 @@ cmd('PairupNormalSpeed', function() p().normal_speed() end, {})
 cmd('PairupSpeed', function(o) p().speed(o.args) end, { nargs = '?' })
 cmd('PairupTrail', function() p().trail() end, { desc = 'Quickfix list of files the agent read/edited' })
 cmd('PairupDecisions', function() p().decisions() end, {})
+cmd('PairupBrief', function() p().brief() end, { desc = 'The brief the agent works from' })
 cmd('PairupNext', function() p().next() end, { desc = 'Tour: next stop' })
 cmd('PairupPrev', function() p().prev() end, { desc = 'Tour: previous stop' })
 cmd('PairupTour', function(o) p().switch_mode('tour', o.args ~= '' and o.args or nil) end,
   { nargs = '?', desc = 'Switch to tour mode: the agent explains code' })
 cmd('PairupImplement', function(o) p().switch_mode('implement', o.args) end,
   { nargs = '?', desc = 'Switch to implement mode' })
-cmd('PairupBack', function() p().back() end, { desc = 'Send a summary back to the design session' })
-cmd('PairupStop', function() p().stop() end, { desc = 'Kill the agent process' })
+cmd('PairupEnd', function() p().end_session() end, { desc = 'End the pairup session (the agent stops)' })
 cmd('PairupHelp', function() p().help() end, {})
-cmd('PairupModel', function(o) p().model(o.args) end, { nargs = '?', complete = model_complete })
-cmd('ChooseModel', function(o) p().model(o.args) end, { nargs = '?', complete = model_complete })
