@@ -2,7 +2,8 @@
 
 Watch an agent implement a design live in your editor, the way you'd watch a
 colleague type, and stop it at any point to ask what it's doing. Or have it
-walk you through how some code works, one stop at a time.
+walk you through how some code works, one stop at a time, or through a diff
+(a branch, an MR, what it just built) with the changes marked in the code.
 
 ## Quick start
 
@@ -22,6 +23,11 @@ the agent in VS Code's integrated terminal. Then, in the agent:
   `<leader>pn` for the next stop;
 - after a design discussion, *"ok, let's implement this"*: press `<leader>pp`
   in the editor to start watching it typed out.
+
+- *"walk me through this branch"* / *"show me what you changed"*: a review, a
+  tour of the diff with the changes marked (see [Review mode](#review-mode-a-tour-of-a-diff));
+- select code, press `<leader>pa` (neovim, visual mode) or run "pairup: Ask about
+  the selection" (VS Code), and type your question about it.
 
 (In VS Code the keys are `Ctrl+Alt+P` then a letter, or the buttons in the
 pairup side panel; see [VS Code](#vs-code).)
@@ -81,6 +87,81 @@ colours are highlight groups you can override: `PairupDiagramBorder`,
 When the subagent is finished it calls `done` and waits: ask a follow-up,
 switch modes, or end the session with `<leader>px`.
 
+## Review mode: a tour of a diff
+
+Ask *"review this branch"*, *"walk me through this MR"* or *"show me what you
+changed"* and the `pairup-review` skill starts a tour session whose brief names
+a **base ref** (`main`'s merge-base, `HEAD~3`, `HEAD` for uncommitted work).
+The subagent studies the diff with git, then walks you through it as a tour,
+ordered by the story of the change rather than file order, with the reasoning,
+risks and what to test beside each stop. It passes `base` to `show`, and the
+editor marks what changed in that file:
+
+- **neovim**: added lines are green (`+` in the sign column), changed lines blue
+  (`~`), and the old lines they replaced or that were deleted are shown in place
+  as red virtual lines; the stop's own range keeps a `▍` sign so the colours stay
+  readable. A file added since the base is all green; a file deleted since can
+  still be shown (its old text, all red). Highlight groups: `PairupReviewAdd`,
+  `PairupReviewChange`, `PairupReviewDelete`, `PairupReviewSignAdd`,
+  `PairupReviewSignChange`, `PairupReviewSignDelete`.
+- **VS Code**: the stop opens a diff editor, the old version (from git, through
+  a read-only `pairup-base:` document) on the left and the working tree on the
+  right, with the stop's range highlighted on the side it refers to (inline or
+  side by side follows your `diffEditor.renderSideBySide`). The panel notes say
+  `vs main: +12 −3`.
+
+`pairup mcp` does the git work itself (`git show <base>:<path>`, `git diff -U0`)
+from inside the harness's sandbox and forwards the old text and the changed
+line ranges, so both editors show the same thing and the editor never runs git.
+The stops show the working tree, so the branch under review must be checked out.
+Review is a tour session, not a third mode: the gates (read-only, next, ask,
+diagram, outline) are the tour's.
+
+## Telling you it's your turn
+
+When the session starts waiting for you (a tour stop waiting for next, a `say`
+question, `done` waiting for a follow-up) you are notified once per wait; when
+the agent should be working but has made no tool call for a while, you are told
+that too (not while it waits for you, is paused, or an edit is being typed; the
+next call clears it, and it is just a warning: ask the agent, or end the
+session).
+
+- **neovim**: `vim.notify` always, and unless the terminal has focus
+  (`FocusGained`/`FocusLost`; unknown counts as not focused) a signal out of the
+  editor, chosen by `notify`:
+  - `'auto'` (default): inside [herdr](https://herdr.dev) (`HERDR_ENV=1`) it runs
+    `herdr notification show`, because herdr emulates the terminal in its panes
+    and keeps escape sequences to itself; elsewhere it writes an **OSC 9**
+    desktop-notification escape to the terminal with `nvim_ui_send()` (Neovim
+    0.12; 0.11 falls back to the tty on stderr). Ghostty, kitty, WezTerm and
+    iTerm2 turn that into a desktop notification, also over ssh to a remote
+    devbox, since the escape travels with the terminal output. Inside tmux it is
+    wrapped in a passthrough (`set -g allow-passthrough on`).
+  - `'osc'`: the escape always (`notify_osc = 777` for the `notify;title;body`
+    flavour that foot and Ghostty also take); `'herdr'`; `'desktop'`:
+    `notify-send`, local sessions only (not over ssh); `false`: nothing.
+- **VS Code**: an information message with buttons (Next / Ask, Reply, Open chat,
+  End session), and the status bar item turns orange. `pairup.notify` turns it off.
+- A tour stop only notifies after you have been idle for `notify_after` seconds
+  (default 15; setting `pairup.notifyAfter`) so a reader pressing next is not
+  pinged at every stop, but at once if you leave the window. Questions, `done` and
+  a quiet agent notify immediately.
+- `quiet_minutes` (setting `pairup.quietMinutes`, default 10, 0 = off). Tests
+  override the thresholds with `PAIRUP_NOTIFY_AFTER` (seconds) and
+  `PAIRUP_QUIET_MINUTES`.
+
+## Asking about code you select
+
+Select lines and ask: in neovim press `<leader>pa` in visual mode (what is
+selected, even part of a line, is attached) or run `:'<,'>PairupAsk` (whole
+lines); in VS Code run `pairup.ask` (`Ctrl+Alt+P A`) with a selection, or use
+"Ask pairup about the selection" in the editor context menu. The chat shows
+`📎 path:start-end` next to the message box (`<C-x>` in neovim, the ✕ in VS
+Code drops it), and the agent receives the path, the line range, the selected
+code in a fence and then your words, through the same route as any chat
+message (it pauses the agent, interrupts an edit, or queues). Without a session
+you get a notice instead.
+
 ## VS Code
 
 The extension in `editors/vscode` does what the neovim plugin does: live typing
@@ -104,7 +185,8 @@ the chat.
   `F` / `Shift+F` faster/normal speed, `B` brief, `X` end. In the side panel,
   single keys work too (space, a, n, N, s, f, i, b). Every action is also a
   "pairup: …" command, and "pairup: Attach a waiting session" is `:Pairup`.
-- **Settings**: `pairup.wpm`, `pairup.autostart`, `pairup.socketDir`.
+- **Settings**: `pairup.wpm`, `pairup.autostart`, `pairup.socketDir`,
+  `pairup.notify`, `pairup.notifyAfter`, `pairup.quietMinutes`.
 - **Developing it**: `cd editors/vscode && npm install && npm run compile`;
   commit `out/` (the installer packages it as is).
 
@@ -125,8 +207,8 @@ permission prompts go through your harness as usual.
 ./install.sh
 ```
 
-This links `~/.local/bin/pairup`, the neovim package and the `pairup` and
-`pairup-tour` skills, then runs `pairup install`. That:
+This links `~/.local/bin/pairup`, the neovim package and the `pairup`,
+`pairup-tour` and `pairup-review` skills, then runs `pairup install`. That:
 
 - writes the `pairup` subagent (`~/.claude/agents/pairup.md` and/or
   `~/.config/opencode/agents/pairup.md`), whose instructions are
@@ -174,7 +256,7 @@ must stay under ~100 bytes. Each `pairup mcp` process logs its tool calls to
 | key | in the panels | what |
 |---|---|---|
 | `<leader>pp` | `<Space>` | Play or pause. An implementation starts when you first press play. |
-| `<leader>pa` | `a` | Pause and chat. Your message reaches the agent at its next step. If it's mid-edit, the edit rolls back, and after you continue it replays instantly up to where it stopped. |
+| `<leader>pa` | `a` | Pause and chat. Your message reaches the agent at its next step. If it's mid-edit, the edit rolls back, and after you continue it replays instantly up to where it stopped. In visual mode: ask about the selected code. |
 | `<leader>pc` | | Continue (or `<C-c>` in the chat). |
 | `<leader>pn` | `n` | Tour: next stop. |
 | `<leader>pN` | `N` | Tour: previous stop (local, no agent round trip). |
@@ -190,9 +272,9 @@ must stay under ~100 bytes. Each `pairup mcp` process logs its tool calls to
 
 `<leader>` is whatever your `mapleader` is (Neovim's default is `\`). A key is
 skipped if your config already maps it. Change keys with
-`require('pairup').setup({ keys = { toggle = '<F5>', ... }, panel_keys = {...}, wpm = 100, autostart = nil })`
+`require('pairup').setup({ keys = { toggle = '<F5>', ... }, panel_keys = {...}, wpm = 100, autostart = nil, notify = 'auto', notify_after = 15, quiet_minutes = 10 })`
 or `vim.g.pairup_config`. Every key also has a command: `:PairupPlay`,
-`:PairupPause`, `:PairupToggle`, `:PairupAsk`, `:PairupContinue`,
+`:PairupPause`, `:PairupToggle`, `:PairupAsk` (with a range: about those lines), `:PairupContinue`,
 `:PairupNext`, `:PairupPrev`, `:PairupTour [question]`, `:PairupImplement
 [what]`, `:PairupSkip`, `:PairupFaster`, `:PairupNormalSpeed`, `:PairupSpeed
 <wpm>`, `:PairupBrief`, `:PairupTrail`, `:PairupDecisions`, `:PairupEnd`,
@@ -231,10 +313,13 @@ nvim --headless -u NONE -l tests/test_diff.lua      # diff engine, randomised
 nvim --headless -u NONE -l tests/test_tools.lua     # edit/write/read/interrupt/resume/skip/multi-repo
 nvim --headless -u NONE -l tests/test_tracker.lua   # user changes reach the agent
 nvim --headless -u NONE -l tests/test_tour.lua      # diagram layout, show/next/back/questions, gate, relay, done, end
-python3 tests/test_hub.py                           # pairup mcp <-> real headless neovims: pairing, path checks, edits, interrupts, relay
+nvim --headless -u NONE -l tests/test_attention.lua # OSC sequences, notify once per wait, idle delay, focus, quiet agent
+nvim --headless -u NONE -l tests/test_ask.lua       # visual-mode / range ask: what the agent receives, no-session notice
+python3 tests/test_hub.py                           # pairup mcp <-> real headless neovims: pairing, path checks, edits, interrupts, relay,
+                                                    # notifications + quiet agent, ask about a selection, review stops (git base, new/deleted files)
 EDITOR=vscode python3 tests/test_hub.py             # the same against headless VS Code windows
 node editors/vscode/test/pure.js                    # VS Code diff engine; diagram layout identical to neovim's
-AGENT=opencode MODE=tour tests/e2e.sh               # a real agent (AGENT=claude|opencode, MODE=tour|implement, MODEL=..., EDITOR_UNDER_TEST=nvim|vscode)
+AGENT=opencode MODE=tour tests/e2e.sh               # a real agent (AGENT=claude|opencode, MODE=tour|implement|review, MODEL=..., EDITOR_UNDER_TEST=nvim|vscode)
 ```
 
 `tests/e2e.sh` uses project-local agent config and a private socket directory,
